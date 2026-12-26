@@ -7,10 +7,11 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createIngress } from './ingress.mjs';
 
-export const ADDON_VERSION = '0.1.1';
+export const ADDON_VERSION = '0.1.2';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
+const MIB = 1024 ** 2;
 const round = (number, places = 2) => Number(number.toFixed(places));
 const iso = (ms) => new Date(ms).toISOString();
 const log = (message) => console.log(`[uhf-ha] ${message}`);
@@ -75,6 +76,80 @@ export async function getDisk(dir) {
   };
 }
 
+// Read only the current container's cgroup, not the whole Pi. No Docker socket or
+// extra permissions. A private cgroup namespace reports "/" as its membership.
+// If the counters are inaccessible, publish null (never substitute host totals).
+export function cgroupLocations(membership, root = '/sys/fs/cgroup') {
+  const location = (mount, group) => {
+    if (!group.startsWith('/') || group.split('/').includes('..')) return null;
+    return path.join(root, mount, group);
+  };
+  const groups = membership.trim().split('\n').map(line => line.match(/^\d+:([^:]*):(\/.*)$/)).filter(Boolean);
+  const v2 = groups.find(g => g[1] === '');
+  if (v2) {
+    const dir = location('', v2[2]);
+    if (dir) return { cpu: [{ file: path.join(dir, 'cpu.stat'), unit: 'usec' }],
+      memory: [path.join(dir, 'memory.current')] };
+  }
+  const controller = name => groups.find(g => g[1].split(',').includes(name));
+  const cpu = controller('cpuacct'), memory = controller('memory');
+  const cpuDirs = cpu ? ['cpu,cpuacct', 'cpuacct,cpu', 'cpuacct'].map(m => location(m, cpu[2])).filter(Boolean) : [];
+  const memoryDir = memory && location('memory', memory[2]);
+  return { cpu: cpuDirs.map(dir => ({ file: path.join(dir, 'cpuacct.usage'), unit: 'nsec' })),
+    memory: memoryDir ? [path.join(memoryDir, 'memory.usage_in_bytes')] : [] };
+}
+
+function unsigned(value) {
+  if (!/^\d+$/.test(value.trim())) throw new Error('Invalid cgroup counter');
+  const n = Number(value.trim());
+  if (!Number.isSafeInteger(n)) throw new Error('Cgroup counter out of range');
+  return n;
+}
+
+export function cpuUsageUsec(value, unit) {
+  if (unit === 'nsec') {
+    if (!/^\d+$/.test(value.trim())) throw new Error('Invalid cgroup counter');
+    return unsigned(String(BigInt(value.trim()) / 1000n));
+  }
+  const line = value.match(/^usage_usec[ \t]+(\d+)[ \t]*$/m);
+  if (!line) throw new Error('Missing cgroup CPU usage');
+  return unsigned(line[1]);
+}
+
+export function cpuPercent(previous, current) {
+  if (!previous || !current || current.time <= previous.time || current.usage < previous.usage) return null;
+  // 100% = one fully occupied logical core; 400% = all four Pi 4 cores.
+  return round((current.usage - previous.usage) / (current.time - previous.time) * 100, 1);
+}
+
+async function firstCounter(candidates, read, parse) {
+  for (const candidate of candidates) {
+    try { return parse(await read(candidate.file ?? candidate), candidate); }
+    catch { /* alternate cgroup mount, or metric genuinely unavailable */ }
+  }
+  return null;
+}
+
+export function createResourceSampler({ read = file => fs.readFile(file, 'utf8'),
+  monotonicUsec = () => Number(process.hrtime.bigint() / 1000n),
+  cgroupRoot = '/sys/fs/cgroup' } = {}) {
+  let previous = null, locations;
+  return async () => {
+    if (!locations) {
+      try { locations = cgroupLocations(await read('/proc/self/cgroup'), cgroupRoot); }
+      catch { return { cpu_percent: null, memory_mib: null }; }
+    }
+    const [usage, memory] = await Promise.all([
+      firstCounter(locations.cpu, read, (data, c) => cpuUsageUsec(data, c.unit)),
+      firstCounter(locations.memory, read, unsigned),
+    ]);
+    const current = usage === null ? null : { usage, time: monotonicUsec() };
+    const percent = cpuPercent(previous, current);
+    previous = current;
+    return { cpu_percent: percent, memory_mib: memory === null ? null : round(memory / MIB, 1) };
+  };
+}
+
 // UHF documents a separate directory and index.m3u8 per recording. A folder with
 // an index or media file is observable, but is NOT necessarily a finished recording.
 // Do not parse the proprietary DB or traverse symlinks; never serve raw recordings here.
@@ -117,7 +192,8 @@ export async function inventory(root, { maxEntries = 250000, maxMs = 25000 } = {
   }
   entries.sort((a, b) => b.modified.localeCompare(a.modified) || a.name.localeCompare(b.name));
   return { recording_folders: entries.length, recording_storage_gib: round(bytes / GIB),
-    recent_recordings: entries.slice(0, 10).map(({ bytes, ...entry }) => ({ ...entry, size_mib: round(bytes / (1024 ** 2), 1) })),
+    recent_recordings: entries.slice(0, 10).map(({ bytes, ...entry }) => ({ ...entry, size_mib: round(bytes / MIB, 1) })),
+    last_recording_modified: entries[0]?.modified ?? null,
     last_scan: iso(Date.now()) };
 }
 
@@ -178,9 +254,15 @@ async function main() {
   const dbPath = '/data/uhf/db.json';
   let stopping = false, healthy = false, checked = false, scanning = false, childAlive = false;
   let diskData = {}, diskOk = false, files = {}, scanOk = false;
+  let diskStatus = 'pending', scanStatus = 'pending', sampling = false;
+  let resources = { cpu_percent: null, memory_mib: null };
+  const sampleResources = createResourceSampler();
+  let startedAt = null;
   const snapshot = () => ({ schema_version: 1, addon_version: ADDON_VERSION, uhf_version: UHF_VERSION,
     status: stopping ? 'stopping' : healthy && childAlive ? 'online' : checked ? 'offline' : 'starting',
-    disk_ok: diskOk, scan_ok: scanOk, recordings_directory: options.recordings_directory,
+    disk_ok: diskOk, scan_ok: scanOk, disk_status: diskStatus, scan_status: scanStatus,
+    uptime_seconds: childAlive && startedAt !== null ? Math.floor(Number(process.hrtime.bigint() - startedAt) / 1e9) : null,
+    ...resources, recordings_directory: options.recordings_directory,
     commercial_detection: options.commercial_detection, single_file_recordings: options.single_file_recordings,
     ...diskData, ...files });
   const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot });
@@ -195,20 +277,29 @@ async function main() {
     env: uhfEnvironment(options, directory, dbPath), stdio: ['ignore', 'inherit', 'inherit'], detached: true,
   });
   childAlive = true;
+  startedAt = process.hrtime.bigint();
   const check = async () => { healthy = await probe(); checked = true; };
   const refreshDisk = async () => {
-    try { diskData = await getDisk(directory); diskOk = true; }
-    catch { diskOk = false; diskData = {}; log('Storage statistics unavailable. Check the storage mount.'); }
+    try { diskData = await getDisk(directory); diskOk = true; diskStatus = 'ok'; }
+    catch { diskOk = false; diskData = {}; diskStatus = 'error'; log('Storage statistics unavailable. Check the storage mount.'); }
   };
   const refreshFiles = async () => {
     if (scanning || stopping || !options.monitor_token) return;
     scanning = true;
-    try { files = await inventory(directory); scanOk = true; }
-    catch (e) { files = {}; scanOk = false; log('Recording inventory unavailable. Check the storage or increase the scan interval for large libraries.'); }
+    try { files = await inventory(directory); scanOk = true; scanStatus = 'ok'; }
+    catch (e) { files = {}; scanOk = false; scanStatus = 'error'; log('Recording inventory unavailable. Check the storage or increase the scan interval for large libraries.'); }
     finally { scanning = false; }
   };
-  const timers = [setInterval(check, 10000), setInterval(refreshDisk, 30000), setInterval(refreshFiles, options.scan_interval * 1000)];
-  void check(); void refreshDisk(); void refreshFiles();
+  const refreshResources = async () => {
+    if (sampling || stopping || !options.monitor_token) return;
+    sampling = true;
+    try { resources = await sampleResources(); }
+    catch { resources = { cpu_percent: null, memory_mib: null }; }
+    finally { sampling = false; }
+  };
+  const timers = [setInterval(check, 10000), setInterval(refreshDisk, 30000),
+    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000)];
+  void check(); void refreshDisk(); void refreshFiles(); void refreshResources();
   let stopTimer;
   function cleanup() { timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); ingress.close(); }
   function stop() {
