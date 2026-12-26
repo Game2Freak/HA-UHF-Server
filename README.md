@@ -1,4 +1,4 @@
-# UHF Server for Home Assistant — v0.1.0
+# UHF Server for Home Assistant — v0.1.1
 
 Unofficial, local-build Home Assistant app/add-on for the official UHF DVR server by **Short Wavelength Applications Ltd**. Designed for Raspberry Pi 4 (8 GB) with 64-bit Home Assistant OS, also targets amd64. UHF is pinned to **2.3.0**. No MQTT, HACS, privileged mode, Docker socket or access to the Home Assistant configuration directory is needed by the add-on.
 
@@ -63,7 +63,7 @@ tap_action:
   url_path: http://YOUR_HA_LAN_IP:8000/
 ```
 
-The official UHF UI is a separate LAN web application. It is not embedded via HA Ingress: the upstream web app's subpath behaviour has not been validated, and native UHF clients need their direct API port. HA monitoring itself works through the ordinary HA dashboard, including remote HA access when configured. Do not expose either UHF port directly to the internet. For remote playback use a trusted VPN or separately configured secure access.
+**Home Assistant Ingress (v0.1.1)** opens the official UHF web interface within Home Assistant via an authenticated, admin-only proxy on private port 8100. Enable Show in sidebar for easy access. The UHF password is still required if challenged by the server. The proxy adapts common subpath URLs and streams responses; full upstream UI authentication and playback have not yet been verified on a live installation. Direct LAN access on port 8000 remains available for UHF iOS clients, including if Ingress is incompatible. Do not port-forward the UHF port to the internet. If the Ingress page fails, send the exact error plus the add-on logs with secrets removed.
 
 ## Recording storage and Pi 4 performance
 
@@ -92,4 +92,4 @@ The official UHF UI is a separate LAN web application. It is not embedded via HA
 
 Upstream is proprietary: [official source distribution repository and licence](https://github.com/swapplications/uhf-server-dist), [official image](https://hub.docker.com/r/swapplications/uhf-server). The wrapper is independent and downloads the official image locally, only using the documented server arguments/environment. No UHF binaries, UHF web UI code, wordmarks or copied assets are included. UHF and its original software remain the property of Short Wavelength Applications Ltd. Do not publish the resulting locally built image, or bundle upstream artifacts, without the upstream owner's permission. This is an unofficial project and is not endorsed by the developer.
 
-This repository distributes source only. The default workflow validates wrapper tests on both runner architectures. A separate manually triggered smoke workflow builds locally on each CI runner, starts UHF with temporary storage and checks the health endpoint, token enforcement and empty recording inventory. It never pushes a container image or uploads UHF binaries. Where CI runner availability is limited, run the smoke script on an authorised Docker host instead. Actual Pi/HAOS playback, UHF authentication and full integration remain to be confirmed. This v0.1.0 is deliberately marked experimental; a stable/beta release split can follow after real-device testing.
+This repository distributes source only. The default workflow validates wrapper tests on both runner architectures. A separate manually triggered smoke workflow builds locally on each CI runner, starts UHF with temporary storage and checks the health endpoint, token enforcement and empty recording inventory. It never pushes a container image or uploads UHF binaries. Where CI runner availability is limited, run the smoke script on an authorised Docker host instead. Actual Pi/HAOS playback, UHF authentication and full integration remain to be confirmed. This v0.1.1 is deliberately marked experimental; a stable/beta release split can follow after real-device testing.
