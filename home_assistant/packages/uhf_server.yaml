@@ -27,6 +27,12 @@ rest:
           - recording_storage_gib
           - recent_recordings
           - last_scan
+          - last_recording_modified
+          - uptime_seconds
+          - cpu_percent
+          - memory_mib
+          - disk_status
+          - scan_status
 
 template:
   - binary_sensor:
@@ -41,6 +47,24 @@ template:
           {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'disk_ok') == true
              and state_attr('sensor.uhf_monitor', 'disk_used_percent') is number }}
         state: "{{ state_attr('sensor.uhf_monitor', 'disk_used_percent') | float(0) >= 90 }}"
+      - name: UHF Server Problem
+        unique_id: uhf_addon_server_problem_v1
+        device_class: problem
+        state: "{{ not is_state('sensor.uhf_monitor', 'online') }}"
+      - name: UHF Storage Access Problem
+        unique_id: uhf_addon_storage_access_problem_v1
+        device_class: problem
+        availability: >-
+          {{ is_state('sensor.uhf_monitor', 'online') and
+             state_attr('sensor.uhf_monitor', 'disk_status') in ['ok', 'error'] }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'disk_status') == 'error' }}"
+      - name: UHF Library Scan Problem
+        unique_id: uhf_addon_library_scan_problem_v1
+        device_class: problem
+        availability: >-
+          {{ is_state('sensor.uhf_monitor', 'online') and
+             state_attr('sensor.uhf_monitor', 'scan_status') in ['ok', 'error'] }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'scan_status') == 'error' }}"
     sensor:
       - name: UHF Recording Folders
         unique_id: uhf_addon_recording_folders_v1
@@ -110,3 +134,170 @@ template:
         icon: mdi:tag-outline
         availability: "{{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'uhf_version') != none }}"
         state: "{{ state_attr('sensor.uhf_monitor', 'uhf_version') }}"
+
+      - name: UHF Addon Version
+        unique_id: uhf_addon_wrapper_version_v1
+        icon: mdi:package-variant
+        availability: "{{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'addon_version') != none }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'addon_version') }}"
+      - name: UHF Uptime
+        unique_id: uhf_addon_uptime_v1
+        device_class: duration
+        unit_of_measurement: s
+        icon: mdi:clock-outline
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'uptime_seconds') is number }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'uptime_seconds') }}"
+      - name: UHF Container CPU
+        unique_id: uhf_addon_container_cpu_v1
+        icon: mdi:cpu-64-bit
+        unit_of_measurement: '%'
+        state_class: measurement
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'cpu_percent') is number }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'cpu_percent') }}"
+      - name: UHF Container Memory
+        unique_id: uhf_addon_container_memory_v1
+        icon: mdi:memory
+        device_class: data_size
+        unit_of_measurement: MiB
+        state_class: measurement
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'memory_mib') is number }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'memory_mib') }}"
+      - name: UHF Last Recording Modified
+        unique_id: uhf_addon_last_recording_modified_v1
+        device_class: timestamp
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'scan_ok') == true
+             and state_attr('sensor.uhf_monitor', 'last_recording_modified') != none }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'last_recording_modified') }}"
+
+# Optional iOS/Android push: use your exact notify.mobile_app_... action name.
+# No initial value: Home Assistant restores the user's chosen action on restart.
+input_text:
+  uhf_mobile_notify_action:
+    name: UHF Mobile notification action
+    icon: mdi:cellphone-message
+    max: 100
+
+# Restored latches prevent repeated pushes after HA restarts or manual dismissal.
+input_boolean:
+  uhf_server_alert_sent:
+    name: UHF Server alert sent
+  uhf_storage_alert_sent:
+    name: UHF Storage alert sent
+  uhf_disk_alert_sent:
+    name: UHF Disk access alert sent
+  uhf_scan_alert_sent:
+    name: UHF Scan alert sent
+
+script:
+  uhf_send_alert:
+    alias: UHF Send alert
+    mode: queued
+    max: 12
+    fields:
+      alert_id:
+        description: Unique UHF notification key
+      alert_title:
+        description: Notification title
+      alert_message:
+        description: Notification message
+    sequence:
+      - action: persistent_notification.create
+        data:
+          notification_id: "{{ alert_id }}"
+          title: "{{ alert_title }}"
+          message: "{{ alert_message }}"
+      - variables:
+          mobile_action: "{{ states('input_text.uhf_mobile_notify_action') | trim }}"
+      - condition: template
+        value_template: "{{ mobile_action | regex_match('^notify[.]mobile_app_[a-z0-9_]+$') }}"
+      - action: "{{ mobile_action }}"
+        continue_on_error: true
+        data:
+          title: "{{ alert_title }}"
+          message: "{{ alert_message }}"
+          data:
+            group: uhf_server
+            tag: "{{ alert_id }}"
+  uhf_test_alert:
+    alias: UHF Test notification
+    icon: mdi:bell-ring-outline
+    mode: single
+    sequence:
+      - action: script.uhf_send_alert
+        data:
+          alert_id: uhf_test
+          alert_title: UHF Server test
+          alert_message: UHF notifications are configured in Home Assistant. If the mobile action is correct, you will receive this on your phone too.
+
+automation:
+  - id: uhf_monitor_problem_alerts_v1
+    alias: UHF Server monitoring alerts
+    description: Check once per minute; notify after a sustained problem and clear after recovery.
+    mode: single
+    triggers:
+      - trigger: time_pattern
+        minutes: '/1'
+      - trigger: homeassistant
+        event: start
+    actions:
+      - repeat:
+          for_each:
+            - key: server
+              entity: binary_sensor.uhf_server_problem
+              latch: input_boolean.uhf_server_alert_sent
+              delay: 180
+              title: UHF Server offline or unreachable
+              message: UHF or its monitoring service has not reported online for at least 3 minutes. Check the add-on, monitor token, network and logs.
+            - key: storage
+              entity: binary_sensor.uhf_storage_low
+              latch: input_boolean.uhf_storage_alert_sent
+              delay: 300
+              title: UHF recording storage is low
+              message: The recording filesystem has been at least 90% full for 5 minutes. Free up space before scheduling more recordings.
+            - key: disk
+              entity: binary_sensor.uhf_storage_access_problem
+              latch: input_boolean.uhf_disk_alert_sent
+              delay: 180
+              title: UHF recording storage unavailable
+              message: UHF cannot read disk statistics. Check the recording drive or network storage mount.
+            - key: scan
+              entity: binary_sensor.uhf_library_scan_problem
+              latch: input_boolean.uhf_scan_alert_sent
+              delay: 180
+              title: UHF recording library scan failed
+              message: The recording-file scan failed. Check the storage and UHF add-on logs. This does not confirm that a recording failed.
+          sequence:
+            - choose:
+                - conditions:
+                    - condition: template
+                      value_template: >-
+                        {{ is_state(repeat.item.entity, 'on')
+                           and is_state(repeat.item.latch, 'off')
+                           and as_timestamp(now()) - as_timestamp(states[repeat.item.entity].last_changed) >= repeat.item.delay }}
+                  sequence:
+                    - action: script.uhf_send_alert
+                      data:
+                        alert_id: "{{ 'uhf_' ~ repeat.item.key }}"
+                        alert_title: "{{ repeat.item.title }}"
+                        alert_message: "{{ repeat.item.message }}"
+                    - action: input_boolean.turn_on
+                      target:
+                        entity_id: "{{ repeat.item.latch }}"
+                - conditions:
+                    - condition: template
+                      value_template: >-
+                        {{ is_state(repeat.item.entity, 'off')
+                           and is_state(repeat.item.latch, 'on')
+                           and as_timestamp(now()) - as_timestamp(states[repeat.item.entity].last_changed) >= 60 }}
+                  sequence:
+                    - action: persistent_notification.dismiss
+                      continue_on_error: true
+                      data:
+                        notification_id: "{{ 'uhf_' ~ repeat.item.key }}"
+                    - action: input_boolean.turn_off
+                      target:
+                        entity_id: "{{ repeat.item.latch }}"
