@@ -5,8 +5,9 @@ import os from 'node:os';
 import { timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createIngress } from './ingress.mjs';
 
-export const ADDON_VERSION = '0.1.0';
+export const ADDON_VERSION = '0.1.1';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -184,6 +185,9 @@ async function main() {
     ...diskData, ...files });
   const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(8099, '0.0.0.0', resolve); });
+  const ingress = createIngress();
+  await new Promise((resolve, reject) => { ingress.once('error', reject); ingress.listen(8100, '0.0.0.0', resolve); });
+  log('Home Assistant Ingress listening on private port 8100.');
   log(`UHF ${UHF_VERSION}; recordings: ${options.recordings_directory}; monitoring: ${os.hostname()}:8099`);
   if (!options.server_password) log('WARNING: UHF password protection is explicitly disabled. LAN access is unprotected.');
   if (!options.monitor_token) log('Read-only metrics disabled. Set monitor_token to enable Home Assistant sensors.');
@@ -206,7 +210,7 @@ async function main() {
   const timers = [setInterval(check, 10000), setInterval(refreshDisk, 30000), setInterval(refreshFiles, options.scan_interval * 1000)];
   void check(); void refreshDisk(); void refreshFiles();
   let stopTimer;
-  function cleanup() { timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); }
+  function cleanup() { timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); ingress.close(); }
   function stop() {
     if (stopping) return;
     stopping = true; healthy = false;

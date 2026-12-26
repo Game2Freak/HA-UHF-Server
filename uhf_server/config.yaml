@@ -1,5 +1,5 @@
 name: UHF Server
-version: "0.1.0"
+version: "0.1.1"
 slug: uhf_server
 url: https://github.com/Game2Freak/HA-UHF-Server/tree/main/uhf_server
 description: Local UHF DVR server with read-only Home Assistant storage and health monitoring
@@ -18,7 +18,12 @@ ports:
 ports_description:
   8000/tcp: UHF DVR API and management web interface (LAN)
   8099/tcp: Optional monitoring port (normally leave disabled)
-webui: "http://[HOST]:[PORT:8000]/"
+ingress: true
+ingress_port: 8100
+ingress_stream: true
+panel_icon: mdi:television-play
+panel_title: UHF Server
+panel_admin: true
 watchdog: "http://[HOST]:8099/health"
 map:
   - type: media
