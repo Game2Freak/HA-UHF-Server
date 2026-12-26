@@ -1,0 +1,233 @@
+import { promises as fs } from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import os from 'node:os';
+import { timingSafeEqual } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+export const ADDON_VERSION = '0.1.0';
+export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
+const GIB = 1024 ** 3;
+const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
+const round = (number, places = 2) => Number(number.toFixed(places));
+const iso = (ms) => new Date(ms).toISOString();
+const log = (message) => console.log(`[uhf-ha] ${message}`);
+
+export function validateOptions(raw) {
+  const options = {
+    server_password: '', allow_unprotected_server: false, monitor_token: '',
+    recordings_directory: '/media/uhf', commercial_detection: false,
+    single_file_recordings: false, log_level: 'INFO', scan_interval: 300,
+    ...raw,
+  };
+  for (const key of ['server_password', 'monitor_token', 'recordings_directory', 'log_level']) {
+    if (typeof options[key] !== 'string') throw new Error(`Invalid ${key}`);
+  }
+  for (const key of ['allow_unprotected_server', 'commercial_detection', 'single_file_recordings']) {
+    if (typeof options[key] !== 'boolean') throw new Error(`Invalid ${key}`);
+  }
+  if (!options.server_password && !options.allow_unprotected_server) {
+    throw new Error('Set server_password in the add-on Configuration before starting.');
+  }
+  if (options.server_password.includes('\0')) throw new Error('Invalid server password');
+  // ASCII printable token for reliable HTTP headers. Empty deliberately disables metrics.
+  if (options.monitor_token && !/^[A-Za-z0-9._~-]{16,128}$/.test(options.monitor_token)) {
+    throw new Error('monitor_token must be 16–128 ASCII letters, numbers, dots, underscores, tildes or hyphens.');
+  }
+  const dir = path.resolve(options.recordings_directory);
+  if (!path.isAbsolute(options.recordings_directory) || !dir.startsWith('/media/') || dir === '/media') {
+    throw new Error('recordings_directory must be a folder below /media.');
+  }
+  options.recordings_directory = dir;
+  if (!['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'].includes(options.log_level)) throw new Error('Invalid log_level');
+  if (!Number.isInteger(options.scan_interval) || options.scan_interval < 60 || options.scan_interval > 3600) throw new Error('scan_interval must be 60–3600 seconds');
+  return options;
+}
+
+export async function prepareDirectory(dir, mediaRoot = '/media') {
+  const root = await fs.realpath(mediaRoot);
+  const parent = await fs.realpath(path.dirname(dir)); // never construct a missing network mount path
+  if (parent !== root && !parent.startsWith(root + path.sep)) throw new Error('Recording parent is outside /media');
+  await fs.mkdir(dir, { recursive: false }).catch((e) => { if (e.code !== 'EEXIST') throw e; });
+  if ((await fs.lstat(dir)).isSymbolicLink()) throw new Error('Recording directory cannot be a symlink');
+  const real = await fs.realpath(dir);
+  if (!real.startsWith(root + path.sep) || !(await fs.stat(real)).isDirectory()) throw new Error('Invalid recording directory');
+  await fs.access(real, 2); // writable
+  return real;
+}
+
+// Only names obtained from the filesystem, never DB/session contents or playlist URLs.
+export function safeName(value) {
+  return value.replace(/[^\p{L}\p{N} ._()-]/gu, ' ').replace(/\s+/g, ' ').trim().slice(0, 100) || 'Unnamed recording';
+}
+
+export async function getDisk(dir) {
+  const disk = await fs.statfs(dir, { bigint: true });
+  const total = Number(disk.blocks * disk.bsize);
+  const available = Number(disk.bavail * disk.bsize);
+  const used = Number((disk.blocks - disk.bfree) * disk.bsize);
+  // df-style percentage: excludes reserved space inaccessible to normal users.
+  return {
+    disk_total_gib: round(total / GIB), disk_free_gib: round(available / GIB),
+    disk_used_gib: round(used / GIB), disk_used_percent: used + available > 0 ? round(100 * used / (used + available), 1) : null,
+  };
+}
+
+// UHF documents a separate directory and index.m3u8 per recording. A folder with
+// an index or media file is observable, but is NOT necessarily a finished recording.
+// Do not parse the proprietary DB or traverse symlinks; never serve raw recordings here.
+export async function inventory(root, { maxEntries = 250000, maxMs = 25000 } = {}) {
+  let visited = 0;
+  const deadline = Date.now() + maxMs;
+  const checkBudget = () => {
+    if (++visited > maxEntries || Date.now() > deadline) throw new Error('Recording scan exceeded its safety budget');
+  };
+  const entries = [];
+  let bytes = 0;
+  for await (const dir of await fs.opendir(root)) {
+    checkBudget();
+    if (!dir.isDirectory() || dir.name.startsWith('.')) continue;
+    const folder = path.join(root, dir.name);
+    // Guard against moves/deletions during a scan and do not traverse symlinks.
+    let size = 0, modified = 0, hasRecording = false, playlist = false, isSingleFile = false;
+    try {
+      for await (const entry of await fs.opendir(folder)) {
+        checkBudget();
+        if (!entry.isFile()) continue;
+        let st;
+        try { st = await fs.lstat(path.join(folder, entry.name)); }
+        catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+        if (!st.isFile()) continue;
+        size += st.size;
+        const isPlaylist = entry.name === 'index.m3u8';
+        const media = VIDEO_FILES.test(entry.name);
+        if (isPlaylist || media) {
+          hasRecording = true;
+          modified = Math.max(modified, st.mtimeMs);
+        }
+        if (isPlaylist) playlist = true;
+        if (entry.name === 'index.ts') isSingleFile = true;
+      }
+    } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+    if (!hasRecording) continue;
+    bytes += size;
+    entries.push({ name: safeName(dir.name), bytes: size, modified: iso(modified), format: isSingleFile ? 'TS' : playlist ? 'HLS' : 'Media' });
+  }
+  entries.sort((a, b) => b.modified.localeCompare(a.modified) || a.name.localeCompare(b.name));
+  return { recording_folders: entries.length, recording_storage_gib: round(bytes / GIB),
+    recent_recordings: entries.slice(0, 10).map(({ bytes, ...entry }) => ({ ...entry, size_mib: round(bytes / (1024 ** 2), 1) })),
+    last_scan: iso(Date.now()) };
+}
+
+export function authorized(token, header) {
+  if (!token || typeof header !== 'string') return false;
+  const expected = Buffer.from(token), provided = Buffer.from(header);
+  return expected.length === provided.length && timingSafeEqual(expected, provided);
+}
+
+export function createMonitor({ token, getSnapshot }) {
+  const server = http.createServer((req, res) => {
+    const send = (status, body) => {
+      res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method !== 'GET') return send(405, { error: 'Method not allowed' });
+    if (req.url === '/health') {
+      const online = getSnapshot().status === 'online';
+      return send(online ? 200 : 503, { status: online ? 'online' : 'unavailable' });
+    }
+    if (req.url === '/api/status') {
+      if (!authorized(token, req.headers['x-uhf-monitor-token'])) return send(401, { error: 'Unauthorized' });
+      return send(200, getSnapshot());
+    }
+    send(404, { error: 'Not found' });
+  });
+  server.requestTimeout = 5000;
+  server.headersTimeout = 5000;
+  server.keepAliveTimeout = 2000;
+  server.maxHeadersCount = 32;
+  server.maxConnections = 12;
+  return server;
+}
+
+export function probe(port = 8000) {
+  return new Promise(resolve => {
+    const req = http.get({ hostname: '127.0.0.1', port, path: '/', timeout: 3000, agent: false }, res => {
+      const code = res.statusCode;
+      res.destroy(); // only HTTP response headers matter; never fetch a recording
+      resolve((code >= 200 && code < 400) || code === 401 || code === 403);
+    });
+    req.on('timeout', () => { req.destroy(); resolve(false); });
+    req.on('error', () => resolve(false));
+  });
+}
+
+export function uhfEnvironment(options, directory, dbPath) {
+  return { ...process.env, API_HOST: '0.0.0.0', API_PORT: '8000', RECORDINGS_DIR: directory,
+    DB_PATH: dbPath, SERVER_PASSWORD: options.server_password,
+    ENABLE_COMMERCIAL_DETECTION: String(options.commercial_detection),
+    SINGLE_FILE_RECORDINGS: String(options.single_file_recordings), LOG_LEVEL: options.log_level };
+}
+
+async function main() {
+  const options = validateOptions(JSON.parse(await fs.readFile('/data/options.json', 'utf8')));
+  const directory = await prepareDirectory(options.recordings_directory);
+  await fs.mkdir('/data/uhf', { recursive: true, mode: 0o700 });
+  const dbPath = '/data/uhf/db.json';
+  let stopping = false, healthy = false, checked = false, scanning = false, childAlive = false;
+  let diskData = {}, diskOk = false, files = {}, scanOk = false;
+  const snapshot = () => ({ schema_version: 1, addon_version: ADDON_VERSION, uhf_version: UHF_VERSION,
+    status: stopping ? 'stopping' : healthy && childAlive ? 'online' : checked ? 'offline' : 'starting',
+    disk_ok: diskOk, scan_ok: scanOk, recordings_directory: options.recordings_directory,
+    commercial_detection: options.commercial_detection, single_file_recordings: options.single_file_recordings,
+    ...diskData, ...files });
+  const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot });
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(8099, '0.0.0.0', resolve); });
+  log(`UHF ${UHF_VERSION}; recordings: ${options.recordings_directory}; monitoring: ${os.hostname()}:8099`);
+  if (!options.server_password) log('WARNING: UHF password protection is explicitly disabled. LAN access is unprotected.');
+  if (!options.monitor_token) log('Read-only metrics disabled. Set monitor_token to enable Home Assistant sensors.');
+  const child = spawn('uhf-server', ['--host', '0.0.0.0', '--port', '8000', '--recordings-dir', directory, '--db-path', dbPath], {
+    env: uhfEnvironment(options, directory, dbPath), stdio: ['ignore', 'inherit', 'inherit'], detached: true,
+  });
+  childAlive = true;
+  const check = async () => { healthy = await probe(); checked = true; };
+  const refreshDisk = async () => {
+    try { diskData = await getDisk(directory); diskOk = true; }
+    catch { diskOk = false; diskData = {}; log('Storage statistics unavailable. Check the storage mount.'); }
+  };
+  const refreshFiles = async () => {
+    if (scanning || stopping || !options.monitor_token) return;
+    scanning = true;
+    try { files = await inventory(directory); scanOk = true; }
+    catch (e) { files = {}; scanOk = false; log('Recording inventory unavailable. Check the storage or increase the scan interval for large libraries.'); }
+    finally { scanning = false; }
+  };
+  const timers = [setInterval(check, 10000), setInterval(refreshDisk, 30000), setInterval(refreshFiles, options.scan_interval * 1000)];
+  void check(); void refreshDisk(); void refreshFiles();
+  let stopTimer;
+  function cleanup() { timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); }
+  function stop() {
+    if (stopping) return;
+    stopping = true; healthy = false;
+    log('Stopping UHF Server gracefully.');
+    child.kill('SIGTERM');
+    stopTimer = setTimeout(() => {
+      if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
+      process.exit(1);
+    }, 45000);
+  }
+  process.on('SIGTERM', stop); process.on('SIGINT', stop);
+  child.once('error', () => { childAlive = false; cleanup(); log('Unable to launch the upstream UHF binary.'); process.exit(1); });
+  child.once('exit', (code, signal) => {
+    childAlive = false; cleanup();
+    log(`UHF exited (${code ?? signal}).`);
+    // End any surviving children in the upstream process group before the container exits.
+    if (child.pid) { try { process.kill(-child.pid, 'SIGTERM'); } catch {} }
+    process.exit(stopping ? 0 : (code || 1));
+  });
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
+  main().catch(e => { log(`Startup failed: ${e.message}`); process.exit(1); });
+}
