@@ -1,0 +1,123 @@
+title: UHF Server
+path: uhf-server
+icon: mdi:television-classic
+type: masonry
+cards:
+  - type: vertical-stack
+    cards:
+      - type: markdown
+        content: >-
+          # UHF Server
+
+          {% set status = states('sensor.uhf_monitor') %}
+          {% if status == 'online' %}
+          🟢 **Online** — DVR server responding
+          {% elif status == 'starting' %}
+          🟠 **Starting** — waiting for UHF
+          {% elif status == 'offline' or status == 'stopping' %}
+          🔴 **Offline** — DVR server not responding
+          {% else %}
+          ⚪ **Monitoring unavailable** — check the add-on, token and URL
+          {% endif %}
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: tile
+            entity: binary_sensor.uhf_server_online
+            name: Server
+            color: green
+            icon: mdi:server-network
+          - type: tile
+            entity: sensor.uhf_version
+            name: UHF version
+            icon: mdi:tag-outline
+          - type: tile
+            entity: sensor.uhf_recording_folders
+            name: Recording folders
+            icon: mdi:movie-open-outline
+            color: blue
+          - type: tile
+            entity: sensor.uhf_recording_storage
+            name: Recording files
+            icon: mdi:database
+            color: purple
+      - type: button
+        name: Open UHF Server settings / web UI
+        icon: mdi:television-play
+        show_icon: true
+        show_name: true
+        tap_action:
+          action: navigate
+          navigation_path: /hassio/addon/local_uhf_server/info
+      - type: markdown
+        content: >-
+          Use **Open Web UI** on the add-on page to browse, watch, download or manage recordings and schedules. Available on your local network.
+  - type: vertical-stack
+    cards:
+      - type: gauge
+        name: Recording disk usage
+        entity: sensor.uhf_disk_used_percent
+        min: 0
+        max: 100
+        needle: true
+        severity:
+          green: 0
+          yellow: 75
+          red: 90
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: tile
+            entity: sensor.uhf_disk_free
+            name: Available space
+            color: green
+          - type: tile
+            entity: sensor.uhf_disk_used
+            name: Used space
+            color: blue
+          - type: tile
+            entity: sensor.uhf_disk_total
+            name: Filesystem size
+          - type: tile
+            entity: binary_sensor.uhf_storage_low
+            name: Low storage
+            icon: mdi:alert-circle-outline
+      - type: markdown
+        content: >-
+          {% if is_state('binary_sensor.uhf_storage_low', 'on') %}
+          ⚠️ **Disk space is low.** Free up storage before scheduling more recordings.
+          {% elif not has_value('sensor.uhf_disk_free') %}
+          Storage information is not available.
+          {% else %}
+          Recording directory: `{{ state_attr('sensor.uhf_monitor', 'recordings_directory') | default('', true) | e }}`
+          {% endif %}
+  - type: vertical-stack
+    cards:
+      - type: markdown
+        title: Recently updated recording files
+        content: |
+          {% set recordings = state_attr('sensor.uhf_monitor', 'recent_recordings') %}
+          {% if not has_value('sensor.uhf_monitor') or state_attr('sensor.uhf_monitor', 'scan_ok') != true %}
+          Waiting for a successful recording-library scan.
+          {% elif not recordings %}
+          No recording folders containing media files yet.
+          {% else %}
+          {% for entry in recordings %}
+          **{{ entry.name | e }}**
+          
+          {{ entry.format | e }} · {{ (entry.size_mib / 1024) | round(2) }} GiB · {{ as_local(as_datetime(entry.modified)).strftime('%d %b %H:%M') }}
+          {% if not loop.last %}
+          ---
+          {% endif %}
+          {% endfor %}
+          {% endif %}
+          Folder IDs may appear instead of programme titles. This list includes partial recordings; use the UHF library for actual recording status.
+      - type: tile
+        entity: sensor.uhf_last_library_scan
+        name: Last file scan
+        icon: mdi:update
+      - type: markdown
+        content: >-
+          **Commercial detection:** {{ 'On' if state_attr('sensor.uhf_monitor', 'commercial_detection') == true else 'Off' if has_value('sensor.uhf_monitor') else 'Unavailable' }} · **Single-file mode:** {{ 'On' if state_attr('sensor.uhf_monitor', 'single_file_recordings') == true else 'Off' if has_value('sensor.uhf_monitor') else 'Unavailable' }}
