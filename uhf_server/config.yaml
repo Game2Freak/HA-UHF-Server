@@ -1,0 +1,43 @@
+name: UHF Server
+version: "0.1.0"
+slug: uhf_server
+url: https://github.com/Game2Freak/HA-UHF-Server/tree/main/uhf_server
+description: Local UHF DVR server with read-only Home Assistant storage and health monitoring
+arch:
+  - aarch64
+  - amd64
+startup: services
+stage: experimental
+boot: auto
+init: true
+timeout: 60
+backup: hot
+ports:
+  8000/tcp: 8000
+  8099/tcp: null
+ports_description:
+  8000/tcp: UHF DVR API and management web interface (LAN)
+  8099/tcp: Optional monitoring port (normally leave disabled)
+webui: "http://[HOST]:[PORT:8000]/"
+watchdog: "http://[HOST]:8099/health"
+map:
+  - type: media
+    read_only: false
+options:
+  server_password: ""
+  allow_unprotected_server: false
+  monitor_token: ""
+  recordings_directory: /media/uhf
+  commercial_detection: false
+  single_file_recordings: false
+  log_level: INFO
+  scan_interval: 300
+schema:
+  server_password: password
+  allow_unprotected_server: bool
+  monitor_token: password
+  recordings_directory: str
+  commercial_detection: bool
+  single_file_recordings: bool
+  log_level: list(DEBUG|INFO|WARNING|ERROR|CRITICAL)
+  scan_interval: int(60,3600)
