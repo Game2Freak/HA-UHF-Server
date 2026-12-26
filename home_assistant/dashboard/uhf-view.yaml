@@ -29,9 +29,9 @@ cards:
             color: green
             icon: mdi:server-network
           - type: tile
-            entity: sensor.uhf_version
-            name: UHF version
-            icon: mdi:tag-outline
+            entity: sensor.uhf_uptime
+            name: Uptime
+            icon: mdi:clock-outline
           - type: tile
             entity: sensor.uhf_recording_folders
             name: Recording folders
@@ -42,17 +42,31 @@ cards:
             name: Recording files
             icon: mdi:database
             color: purple
-      - type: button
-        name: Open UHF Server settings / web UI
-        icon: mdi:television-play
-        show_icon: true
-        show_name: true
-        tap_action:
-          action: navigate
-          navigation_path: /hassio/addon/local_uhf_server/info
-      - type: markdown
-        content: >-
-          Use **Open Web UI** on the add-on page to browse, watch, download or manage recordings and schedules. Available on your local network.
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: button
+            name: Open UHF Library
+            icon: mdi:television-play
+            icon_height: 32px
+            tap_action:
+              action: navigate
+              navigation_path: /hassio/ingress/a4852c10_uhf_server
+          - type: button
+            name: Add-on settings
+            icon: mdi:cog-outline
+            icon_height: 32px
+            tap_action:
+              action: navigate
+              navigation_path: /hassio/addon/a4852c10_uhf_server/info
+      - type: entities
+        show_header_toggle: false
+        entities:
+          - entity: sensor.uhf_version
+            name: UHF server version
+          - entity: sensor.uhf_addon_version
+            name: Add-on version
   - type: vertical-stack
     cards:
       - type: gauge
@@ -93,10 +107,48 @@ cards:
           {% else %}
           Recording directory: `{{ state_attr('sensor.uhf_monitor', 'recordings_directory') | default('', true) | e }}`
           {% endif %}
+      - type: history-graph
+        title: Free storage — 24h
+        hours_to_show: 24
+        entities:
+          - entity: sensor.uhf_disk_free
+            name: Available space
   - type: vertical-stack
     cards:
       - type: markdown
-        title: Recently updated recording files
+        content: |
+          ## Server performance
+          CPU and memory cover the UHF add-on, including recording processes. CPU 100% = one core; memory includes filesystem cache.
+      - type: grid
+        columns: 2
+        square: false
+        cards:
+          - type: tile
+            entity: sensor.uhf_container_cpu
+            name: CPU use
+            icon: mdi:cpu-64-bit
+            color: blue
+          - type: tile
+            entity: sensor.uhf_container_memory
+            name: RAM use
+            icon: mdi:memory
+            color: purple
+      - type: history-graph
+        title: CPU — 12h
+        hours_to_show: 12
+        entities:
+          - entity: sensor.uhf_container_cpu
+            name: Container CPU
+      - type: history-graph
+        title: RAM — 12h
+        hours_to_show: 12
+        entities:
+          - entity: sensor.uhf_container_memory
+            name: Container memory
+  - type: vertical-stack
+    cards:
+      - type: markdown
+        title: Recent recording files
         content: |
           {% set recordings = state_attr('sensor.uhf_monitor', 'recent_recordings') %}
           {% if not has_value('sensor.uhf_monitor') or state_attr('sensor.uhf_monitor', 'scan_ok') != true %}
@@ -106,18 +158,52 @@ cards:
           {% else %}
           {% for entry in recordings %}
           **{{ entry.name | e }}**
-          
-          {{ entry.format | e }} · {{ (entry.size_mib / 1024) | round(2) }} GiB · {{ as_local(as_datetime(entry.modified)).strftime('%d %b %H:%M') }}
-          {% if not loop.last %}
-          ---
-          {% endif %}
+
+          {{ entry.format | e }} · {% if entry.size_mib < 1024 %}{{ entry.size_mib | round(1) }} MiB{% else %}{{ (entry.size_mib / 1024) | round(2) }} GiB{% endif %} · {{ as_local(as_datetime(entry.modified)).strftime('%d %b, %H:%M') }}
+
+          {% if not loop.last %}---{% endif %}
           {% endfor %}
           {% endif %}
-          Folder IDs may appear instead of programme titles. This list includes partial recordings; use the UHF library for actual recording status.
-      - type: tile
-        entity: sensor.uhf_last_library_scan
-        name: Last file scan
-        icon: mdi:update
+
+          Updated file times, not programme start times. Partial recordings may appear. Use Open UHF Library for playback and exact recording status.
+      - type: entities
+        show_header_toggle: false
+        entities:
+          - entity: sensor.uhf_last_recording_modified
+            name: Latest file activity
+          - entity: sensor.uhf_last_library_scan
+            name: Last library scan
       - type: markdown
         content: >-
           **Commercial detection:** {{ 'On' if state_attr('sensor.uhf_monitor', 'commercial_detection') == true else 'Off' if has_value('sensor.uhf_monitor') else 'Unavailable' }} · **Single-file mode:** {{ 'On' if state_attr('sensor.uhf_monitor', 'single_file_recordings') == true else 'Off' if has_value('sensor.uhf_monitor') else 'Unavailable' }}
+  - type: vertical-stack
+    cards:
+      - type: entities
+        title: Monitoring & alerts
+        show_header_toggle: false
+        entities:
+          - entity: binary_sensor.uhf_server_problem
+            name: Server / monitoring outage
+          - entity: binary_sensor.uhf_storage_low
+            name: Low disk space
+          - entity: binary_sensor.uhf_storage_access_problem
+            name: Disk statistics problem
+          - entity: binary_sensor.uhf_library_scan_problem
+            name: Recording scan problem
+          - entity: input_text.uhf_mobile_notify_action
+            name: Phone notification action
+      - type: markdown
+        content: >-
+          {% set mobile = states('input_text.uhf_mobile_notify_action') | trim %}
+          {% if mobile | regex_match('^notify[.]mobile_app_[a-z0-9_]+$') %}
+          Phone action set — use the test button to confirm push delivery.
+          {% else %}
+          Home Assistant notifications are enabled. For iPhone push, enter your `notify.mobile_app_...` action above.
+          {% endif %}
+      - type: button
+        name: Test notifications
+        icon: mdi:bell-ring-outline
+        icon_height: 32px
+        tap_action:
+          action: perform-action
+          perform_action: script.uhf_test_alert

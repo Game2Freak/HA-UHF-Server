@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.2 — monitoring and alerts
+- Added uptime and container CPU/RAM metrics (cgroup v2 and common cgroup v1 layouts).
+- Added latest recording file activity timestamp and distinct storage/scan error states.
+- New native HA performance, storage history and monitoring cards, plus a compact card for existing dashboards.
+- Optional Companion app push alerts and persistent HA notifications for sustained outages, low storage and storage/scan problems. No inferred individual recording failures.
+- Preserves the existing UHF 2.3.0 image, Ingress code, settings, credentials, recording paths and database.
+- Update the HA package and dashboard separately after updating the app. Live v0.1.2 metrics and alerts still require real-device testing.
+
 ## 0.1.1 — experimental Ingress
 - Open Web UI now uses Home Assistant Ingress rather than an external Safari link.
 - Admin-only Ingress on internal port 8100 with an upstream path compatibility proxy; no new LAN port.

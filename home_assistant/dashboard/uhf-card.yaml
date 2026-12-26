@@ -1,0 +1,64 @@
+# Paste as one manual card in your existing dashboard; no custom cards required.
+type: vertical-stack
+cards:
+  - type: markdown
+    content: >-
+      ## UHF Server
+      {% set status = states('sensor.uhf_monitor') %}
+      {% if status == 'online' %}🟢 **Online**
+      {% elif status == 'starting' %}🟠 **Starting**
+      {% elif status in ['offline', 'stopping'] %}🔴 **Offline**
+      {% else %}⚪ **Monitoring unavailable**{% endif %}
+
+      {% if is_state('binary_sensor.uhf_storage_low', 'on') %}⚠️ Disk space is low.{% endif %}
+      {% if is_state('binary_sensor.uhf_library_scan_problem', 'on') %}⚠️ Library scan failed.{% endif %}
+      {% if is_state('binary_sensor.uhf_storage_access_problem', 'on') %}⚠️ Disk statistics unavailable.{% endif %}
+  - type: grid
+    columns: 2
+    square: false
+    cards:
+      - type: tile
+        entity: sensor.uhf_recording_folders
+        name: Recording folders
+        color: blue
+      - type: tile
+        entity: sensor.uhf_disk_free
+        name: Free storage
+        color: green
+      - type: tile
+        entity: sensor.uhf_container_cpu
+        name: CPU use
+        color: blue
+      - type: tile
+        entity: sensor.uhf_container_memory
+        name: RAM use
+        color: purple
+      - type: tile
+        entity: sensor.uhf_recording_storage
+        name: Recording size
+      - type: tile
+        entity: sensor.uhf_uptime
+        name: Uptime
+  - type: markdown
+    title: Latest recording files
+    content: |-
+      {% set recent = state_attr('sensor.uhf_monitor', 'recent_recordings') %}
+      {% if not has_value('sensor.uhf_monitor') or state_attr('sensor.uhf_monitor', 'scan_ok') != true %}
+      Waiting for a successful recording-library scan.
+      {% elif not recent %}
+      No recording folders containing media files yet.
+      {% else %}
+      {% for entry in recent[:3] %}
+      **{{ entry.name | e }}**
+
+      {% if entry.size_mib < 1024 %}{{ entry.size_mib | round(1) }} MiB{% else %}{{ (entry.size_mib / 1024) | round(2) }} GiB{% endif %} · {{ as_local(as_datetime(entry.modified)).strftime('%d %b, %H:%M') }}
+
+      {% endfor %}
+      {% endif %}
+  - type: button
+    name: Open UHF Library
+    icon: mdi:television-play
+    icon_height: 32px
+    tap_action:
+      action: navigate
+      navigation_path: /hassio/ingress/a4852c10_uhf_server

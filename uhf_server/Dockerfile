@@ -9,7 +9,7 @@ COPY monitor.mjs ingress.mjs /opt/uhf-ha/
 LABEL io.hass.name="UHF Server" \
       io.hass.description="UHF DVR with read-only monitoring" \
       io.hass.type="addon" \
-      io.hass.version="0.1.1"
+      io.hass.version="0.1.2"
 EXPOSE 8000 8099 8100
 ENTRYPOINT ["/usr/local/bin/uhf-ha-node", "/opt/uhf-ha/monitor.mjs"]
 CMD []

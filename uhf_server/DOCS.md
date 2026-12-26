@@ -18,3 +18,7 @@ The official web UI has schedules, programme names, recordings and playback. Mon
 ## Home Assistant Ingress (0.1.1)
 
 Open Web UI now opens in Home Assistant through its authenticated Ingress gateway. Enable **Show in sidebar** for a shortcut. The dedicated ingress listener on internal port 8100 is not exposed on the LAN and accepts only Supervisor connections. UHF may still prompt for its own password. Port 8000 remains available on the LAN for UHF clients or direct browser access. Proxy compatibility with the real upstream UI, including authentication and playback, is experimental; if it fails, send the displayed error and redacted add-on logs.
+
+## Monitoring and alerts (0.1.2)
+
+Update the HA package and cards from the repository after updating the add-on. Existing secrets and entities are preserved. New metrics: uptime (seconds since the UHF process started), container CPU (100% = one core), memory (MiB including filesystem cache), latest recording file modification time, and distinct pending/ok/error statuses for disk and library scans. CPU/RAM samples are collected every 15 seconds using read-only Linux cgroup counters; unavailable metrics return null and do not fall back to host totals. The monitoring token is still required. In HA, configure the optional Companion app notification action in the dashboard and use the test button. Automatic persistent/mobile alerts cover monitoring outages, 90% disk usage, disk statistics errors and scan failures, not individual programme recording outcomes.

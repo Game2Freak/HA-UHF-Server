@@ -1,4 +1,4 @@
-# UHF Server for Home Assistant — v0.1.1
+# UHF Server for Home Assistant — v0.1.2
 
 Unofficial, local-build Home Assistant app/add-on for the official UHF DVR server by **Short Wavelength Applications Ltd**. Designed for Raspberry Pi 4 (8 GB) with 64-bit Home Assistant OS, also targets amd64. UHF is pinned to **2.3.0**. No MQTT, HACS, privileged mode, Docker socket or access to the Home Assistant configuration directory is needed by the add-on.
 
@@ -16,6 +16,14 @@ Unofficial, local-build Home Assistant app/add-on for the official UHF DVR serve
 ### Alternative: install from a ZIP locally
 
 If you prefer a local installation, download the repository ZIP, extract it, and copy just the `uhf_server` folder into the Home Assistant `addons` share, so it appears as `/addons/uhf_server/config.yaml`. Reload the add-on store and install UHF Server from **Local apps**. On iPhone you can extract the ZIP from Files and use Samba Share via Files → Connect to Server, if configured. Local and repository installs are separate add-ons; use one or the other, not both simultaneously.
+
+## Updating from 0.1.1
+
+1. Wait until no recording is in progress. Update UHF Server from **Settings → Apps / Add-ons**, then start it. This retains the same UHF image, password, monitoring token, database, media directory and Ingress proxy.
+2. Replace only the UHF package file with the new [home_assistant/packages/uhf_server.yaml](home_assistant/packages/uhf_server.yaml). Existing entity IDs and secrets stay the same. Run **Check configuration** and restart HA Core. Do not replace your entire HA configuration.
+3. Update only the UHF dashboard/view, or add the new compact [UHF card](home_assistant/dashboard/uhf-card.yaml) to an existing view. See below.
+4. Allow 30–60 seconds for the first CPU and RAM values. If the container counters are not available on your host, those sensors show unavailable rather than incorrectly displaying system-wide figures.
+5. Configure the mobile notification action and use the test button. The add-on does not need a Home Assistant access token or permission to send notifications; HA handles alerts locally.
 
 ## Install the monitoring entities
 
@@ -53,17 +61,37 @@ There are two options, so you do not need to replace your existing Premium Dark 
 - **Separate dashboard (recommended first):** Settings → Dashboards → Add dashboard → New dashboard from scratch, name it `UHF Server`. Open the new dashboard, choose Edit dashboard → three-dot menu → Raw configuration editor. Paste **all** of `home_assistant/dashboard/uhf-dashboard.yaml` into the new empty dashboard and save.
 - **Add one view to your current dashboard:** in your existing dashboard's raw editor, append the content of `home_assistant/dashboard/uhf-view.yaml` as one item under its existing `views:` list, maintaining indentation. Preview/save and leave your other views unchanged. Back up the dashboard's YAML first. Your theme is inherited; all cards are built in and adapt to dark mode/mobile.
 
-The dashboard provides server reachability, upstream version (pinned image version), recording-folder count, recording size, free/used/total disk space, disk usage gauge with warning colours, low-storage status (90%), settings and the latest ten recording folders sorted by file modification time. It displays an honest unavailable state if a scan fails or the monitoring service is unreachable. The upstream web library is the reliable source for programme titles, accurate active/upcoming/finished/failed statuses, playback and downloads.
+- **Compact card in any existing view:** Add a Manual card and paste the content of [uhf-card.yaml](home_assistant/dashboard/uhf-card.yaml). It provides the key statistics, the three latest recording folders and an Ingress link. It uses the existing theme, does not replace your dashboard and needs no HACS resources.
 
-The **Open UHF Server settings / web UI** button navigates to the local add-on info page. Tap Open Web UI there. If you install via a Git repository instead of locally, the Supervisor slug changes: update `navigation_path` in the card from `/hassio/addon/local_uhf_server/info` to the actual add-on info URL, and update the monitor hostname using the add-on log. If you prefer a one-tap direct link on your LAN, replace that card's `tap_action` with:
+The full dashboard provides server reachability, add-on and UHF versions, uptime, container CPU and memory, performance and free-storage history, recording-folder count and size, disk gauge, alerts, and the latest ten recording folders (name, format, size and last file modification). If a scan fails or monitoring is unreachable, the UI reports unavailable rather than zero. The upstream web library is the reliable source for programme titles, accurate active/upcoming/finished/failed statuses, playback and downloads. The latest file activity time is not the recording start time.
 
-```yaml
-tap_action:
-  action: url
-  url_path: http://YOUR_HA_LAN_IP:8000/
-```
+CPU is averaged over each 15-second sample, including the UHF process, recorder subprocesses and the wrapper (100% means one logical core, so approximately 400% can use all four Pi 4 cores). RAM is the container's accounted memory in MiB, including filesystem cache; it is not the total RAM used by the Pi. The first CPU sample establishes a baseline; cgroup v2 and common v1 layouts are supported. Uptime measures time since the upstream process launched. HA polls every 30 seconds. Keep these derived sensors in Recorder for the history graphs.
 
-**Home Assistant Ingress (v0.1.1)** opens the official UHF web interface within Home Assistant via an authenticated, admin-only proxy on private port 8100. Enable Show in sidebar for easy access. The UHF password is still required if challenged by the server. The proxy adapts common subpath URLs and streams responses; full upstream UI authentication and playback have not yet been verified on a live installation. Direct LAN access on port 8000 remains available for UHF iOS clients, including if Ingress is incompatible. Do not port-forward the UHF port to the internet. If the Ingress page fails, send the exact error plus the add-on logs with secrets removed.
+**Open UHF Library** uses private Home Assistant Ingress rather than a LAN web link. **Add-on settings** opens its Info page. The included card navigation paths assume installation using the exact GitHub repository URL above (Supervisor's repository hash is `a4852c10`). If installed locally, replace `a4852c10_uhf_server` with `local_uhf_server` in the card paths. If installed using a different repository URL, find the actual slug in the app's Info page URL or internal hostname from Logs; replace the slug in the card. Enable **Show in sidebar** for a reliable additional shortcut.
+
+**Home Assistant Ingress** opens the official UHF web interface within HA through an authenticated, admin-only proxy on private port 8100. The UHF password is still required if challenged. Ingress was confirmed working on the original Raspberry Pi 4 installation in v0.1.1; 0.1.2 does not change the proxy. Direct LAN access on port 8000 remains available for UHF clients. Do not port-forward UHF to the internet.
+
+## Notifications (optional mobile push)
+
+The package automatically creates persistent Home Assistant notifications after a sustained problem:
+
+| Problem | Delay before alert |
+| --- | --- |
+| UHF or monitoring service not online | 3 minutes |
+| Recording filesystem at least 90% used | 5 minutes |
+| Disk statistics unavailable while UHF online | 3 minutes |
+| Recording file inventory scan error while UHF online | 3 minutes |
+
+The check runs once per minute so an alert may take up to one extra minute after the stated delay. Persistent alerts use distinct IDs and clear automatically once a healthy state has lasted at least one minute. The package remembers which problems have already produced an alert across HA restarts and avoids repeated pushes while the same issue stays active. Unavailable scan/disk data during a server outage does not create duplicate alerts. HA must be running to deliver alerts; these do not detect a complete HA/Pi outage. If both HA and UHF are down, use separate external uptime monitoring.
+
+To enable mobile push:
+
+1. In Developer Tools → Actions, find the exact `notify.mobile_app_...` action for your iPhone (your Companion app must have notification permissions).
+2. Open the full UHF dashboard and enter that **action name** (not a token) in **Phone notification action**. Alternatively set `input_text.uhf_mobile_notify_action` from Developer Tools or Helpers.
+3. Tap **Test notifications**. A persistent notification should appear in HA. Your phone should also receive a test push if the mobile action exists and is working. Dismiss the test notification manually.
+4. To disable mobile push, clear the text helper; HA's persistent alerts still work. To disable all automatic alerts, disable the **UHF Server monitoring alerts** automation.
+
+The wrapper never sends playback URLs, recording names or credentials in notifications. Individual failed recordings cannot be reliably detected from file modification times; this version alerts on library-scan and storage errors, not on a programme's recording result. Use the official UHF library to check failed recordings. Support for real recording outcomes requires a documented status API or reliably identified upstream status events.
 
 ## Recording storage and Pi 4 performance
 
@@ -92,4 +120,4 @@ tap_action:
 
 Upstream is proprietary: [official source distribution repository and licence](https://github.com/swapplications/uhf-server-dist), [official image](https://hub.docker.com/r/swapplications/uhf-server). The wrapper is independent and downloads the official image locally, only using the documented server arguments/environment. No UHF binaries, UHF web UI code, wordmarks or copied assets are included. UHF and its original software remain the property of Short Wavelength Applications Ltd. Do not publish the resulting locally built image, or bundle upstream artifacts, without the upstream owner's permission. This is an unofficial project and is not endorsed by the developer.
 
-This repository distributes source only. The default workflow validates wrapper tests on both runner architectures. A separate manually triggered smoke workflow builds locally on each CI runner, starts UHF with temporary storage and checks the health endpoint, token enforcement and empty recording inventory. It never pushes a container image or uploads UHF binaries. Where CI runner availability is limited, run the smoke script on an authorised Docker host instead. Actual Pi/HAOS playback, UHF authentication and full integration remain to be confirmed. This v0.1.1 is deliberately marked experimental; a stable/beta release split can follow after real-device testing.
+This repository distributes source only. The default workflow validates wrapper tests on both runner architectures. A separate manually triggered smoke workflow builds locally on each CI runner, starts UHF with temporary storage and checks the health endpoint, token enforcement and empty recording inventory. It never pushes a container image or uploads UHF binaries. Where CI runner availability is limited, run the smoke script on an authorised Docker host instead. Ingress was confirmed by the original user on their Pi; real-device performance sensors and notification delivery in v0.1.2 still need validation. This version is deliberately marked experimental; a stable/beta release split can follow after real-device testing.
