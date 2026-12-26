@@ -13,6 +13,8 @@ def load(file): return yaml.load((ROOT / file).read_text(), Loader=Loader)
 config = load('uhf_server/config.yaml')
 assert set(config['arch']) == {'aarch64', 'amd64'}
 assert config['ports']['8099/tcp'] is None and config['ports']['8000/tcp'] == 8000
+assert config['ingress'] is True and config['ingress_port'] == 8100 and '8100/tcp' not in config['ports']
+assert config['panel_admin'] is True and 'webui' not in config
 assert set(config['schema']) == set(config['options'])
 package = load('home_assistant/packages/uhf_server.yaml')
 dashboard = load('home_assistant/dashboard/uhf-dashboard.yaml')
@@ -41,7 +43,7 @@ assert package['rest'][0]['headers']['X-UHF-Monitor-Token'] == 'uhf_monitor_toke
 
 attrs = dict(status='online', disk_ok=True, scan_ok=True, disk_total_gib=128, disk_free_gib=40,
              disk_used_gib=88, disk_used_percent=68.8, recording_folders=1, recording_storage_gib=4.0,
-             uhf_version='2.3.0', addon_version='0.1.0', last_scan='2026-12-26T12:00:00Z',
+             uhf_version='2.3.0', addon_version='0.1.1', last_scan='2026-12-26T12:00:00Z',
              recordings_directory='/media/uhf', commercial_detection=False, single_file_recordings=False,
              recent_recordings=[dict(name='example folder', format='HLS', size_mib=4096, modified='2026-12-26T11:00:00Z')])
 
