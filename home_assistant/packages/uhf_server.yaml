@@ -1,0 +1,112 @@
+# Place in /config/packages/uhf_server.yaml. Follow README to enable packages.
+# The two !secret values must be set in /config/secrets.yaml before restart.
+rest:
+  - resource: !secret uhf_monitor_url
+    method: GET
+    headers:
+      X-UHF-Monitor-Token: !secret uhf_monitor_token
+    scan_interval: 30
+    timeout: 10
+    sensor:
+      - name: UHF Monitor
+        unique_id: uhf_addon_monitor_v1
+        value_template: "{{ value_json.status }}"
+        json_attributes:
+          - addon_version
+          - uhf_version
+          - recordings_directory
+          - commercial_detection
+          - single_file_recordings
+          - disk_ok
+          - scan_ok
+          - disk_total_gib
+          - disk_free_gib
+          - disk_used_gib
+          - disk_used_percent
+          - recording_folders
+          - recording_storage_gib
+          - recent_recordings
+          - last_scan
+
+template:
+  - binary_sensor:
+      - name: UHF Server Online
+        unique_id: uhf_addon_online_v1
+        device_class: connectivity
+        state: "{{ is_state('sensor.uhf_monitor', 'online') }}"
+      - name: UHF Storage Low
+        unique_id: uhf_addon_storage_low_v1
+        device_class: problem
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'disk_ok') == true
+             and state_attr('sensor.uhf_monitor', 'disk_used_percent') is number }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'disk_used_percent') | float(0) >= 90 }}"
+    sensor:
+      - name: UHF Recording Folders
+        unique_id: uhf_addon_recording_folders_v1
+        icon: mdi:movie-open-outline
+        state_class: measurement
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'scan_ok') == true
+             and state_attr('sensor.uhf_monitor', 'recording_folders') is number }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_folders') }}"
+      - name: UHF Recording Storage
+        unique_id: uhf_addon_recording_storage_v1
+        icon: mdi:database
+        device_class: data_size
+        unit_of_measurement: GiB
+        state_class: measurement
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'scan_ok') == true
+             and state_attr('sensor.uhf_monitor', 'recording_storage_gib') is number }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_storage_gib') }}"
+      - name: UHF Disk Free
+        unique_id: uhf_addon_disk_free_v1
+        icon: mdi:harddisk
+        device_class: data_size
+        unit_of_measurement: GiB
+        state_class: measurement
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'disk_ok') == true
+             and state_attr('sensor.uhf_monitor', 'disk_free_gib') is number }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'disk_free_gib') }}"
+      - name: UHF Disk Total
+        unique_id: uhf_addon_disk_total_v1
+        icon: mdi:harddisk
+        device_class: data_size
+        unit_of_measurement: GiB
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'disk_ok') == true
+             and state_attr('sensor.uhf_monitor', 'disk_total_gib') is number }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'disk_total_gib') }}"
+      - name: UHF Disk Used
+        unique_id: uhf_addon_disk_used_v1
+        icon: mdi:harddisk
+        device_class: data_size
+        unit_of_measurement: GiB
+        state_class: measurement
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'disk_ok') == true
+             and state_attr('sensor.uhf_monitor', 'disk_used_gib') is number }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'disk_used_gib') }}"
+      - name: UHF Disk Used Percent
+        unique_id: uhf_addon_disk_percent_v1
+        icon: mdi:chart-donut
+        unit_of_measurement: '%'
+        state_class: measurement
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'disk_ok') == true
+             and state_attr('sensor.uhf_monitor', 'disk_used_percent') is number }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'disk_used_percent') }}"
+      - name: UHF Last Library Scan
+        unique_id: uhf_addon_last_scan_v1
+        device_class: timestamp
+        availability: >-
+          {{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'scan_ok') == true
+             and state_attr('sensor.uhf_monitor', 'last_scan') != none }}
+        state: "{{ state_attr('sensor.uhf_monitor', 'last_scan') }}"
+      - name: UHF Version
+        unique_id: uhf_addon_version_v1
+        icon: mdi:tag-outline
+        availability: "{{ has_value('sensor.uhf_monitor') and state_attr('sensor.uhf_monitor', 'uhf_version') != none }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'uhf_version') }}"
