@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
 
-export const ADDON_VERSION = '0.1.14';
+export const ADDON_VERSION = '0.1.15';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -22,10 +22,10 @@ export function validateOptions(raw) {
     server_password: '', allow_unprotected_server: false, monitor_token: '', ingress_auto_login: false, ingress_auto_login_users: [], ingress_auto_login_user_id: '',
     recordings_directory: '/media/uhf', commercial_detection: false,
     single_file_recordings: false, plex_export: false, plex_export_directory: '/media/uhf-plex',
-    plex_export_format: 'mkv', plex_export_manual_token: '', plex_export_existing: true, log_level: 'INFO', scan_interval: 300,
+    plex_export_format: 'mkv', plex_export_recovery_policy: 'strict', plex_export_manual_token: '', plex_export_existing: true, log_level: 'INFO', scan_interval: 300,
     ...raw,
   };
-  for (const key of ['server_password', 'monitor_token', 'ingress_auto_login_user_id', 'recordings_directory', 'plex_export_directory', 'plex_export_format', 'plex_export_manual_token', 'log_level']) {
+  for (const key of ['server_password', 'monitor_token', 'ingress_auto_login_user_id', 'recordings_directory', 'plex_export_directory', 'plex_export_format', 'plex_export_recovery_policy', 'plex_export_manual_token', 'log_level']) {
     if (typeof options[key] !== 'string') throw new Error(`Invalid ${key}`);
   }
   for (const key of ['allow_unprotected_server', 'ingress_auto_login', 'commercial_detection', 'single_file_recordings', 'plex_export', 'plex_export_existing']) {
@@ -47,9 +47,13 @@ export function validateOptions(raw) {
   const target = path.resolve(options.plex_export_directory);
   if (!path.isAbsolute(options.plex_export_directory) || !target.startsWith('/media/')) throw new Error('plex_export_directory must be below /media');
   options.plex_export_directory = target;
+  if (!['strict','review','best_effort'].includes(options.plex_export_recovery_policy)) throw new Error('Invalid Plex recovery policy');
   if (!['mkv', 'mp4'].includes(options.plex_export_format)) throw new Error('Invalid plex_export_format');
   if (options.plex_export_manual_token && (!/^[A-Za-z0-9._~-]{32,128}$/.test(options.plex_export_manual_token) || options.plex_export_manual_token === options.monitor_token || options.plex_export_manual_token === options.server_password)) throw new Error('Set a distinct 32–128 character Plex manual token.');
-  if (options.plex_export || options.plex_export_manual_token) assertSeparate(dir, target);
+  if (options.plex_export || options.plex_export_manual_token) {
+    assertSeparate(dir, target);
+    if (options.plex_export_recovery_policy !== 'strict') assertSeparate(dir,target+'-review');
+  }
   if (!['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'].includes(options.log_level)) throw new Error('Invalid log_level');
   if (!Number.isInteger(options.scan_interval) || options.scan_interval < 60 || options.scan_interval > 3600) throw new Error('scan_interval must be 60–3600 seconds');
   return options;
@@ -287,7 +291,7 @@ async function main() {
       await fs.writeFile(cutoff, String(Date.now()), { flag: 'wx', mode: 0o600 }).catch(e => { if (e.code !== 'EEXIST') throw e; });
       const since = options.plex_export_existing ? 0 : Number(await fs.readFile(cutoff, 'utf8'));
       if (!Number.isFinite(since) || since < 0) throw new Error('Invalid export cutoff');
-      exporter = createPlexExporter({ source: directory, target, format: options.plex_export_format, since, automatic: options.plex_export, manual: Boolean(options.plex_export_manual_token), log });
+      exporter = createPlexExporter({ source: directory, target, format: options.plex_export_format, since, automatic: options.plex_export, manual: Boolean(options.plex_export_manual_token), recoveryPolicy: options.plex_export_recovery_policy, log });
       log('Plex export enabled: ' + target);
     } catch (e) { log('Plex export unavailable: ' + e.message); }
   }

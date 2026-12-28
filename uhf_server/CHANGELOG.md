@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.15 — configurable automatic recovery
+- Strict remains the default; review saves warning-bearing, successfully processed candidates outside Plex; best_effort automatically exports successfully processed files with warnings only. Failed FFmpeg processes never publish.
+- Review copies are never counted as completed Plex exports or overwritten, and automatic scans skip existing review copies. Original recordings and existing authentication remain unchanged.
+- No Home Assistant package/dashboard changes from 0.1.12.
+
 ## 0.1.14 — timestamp recovery warning diagnostics
 - Ask FFmpeg to emit each warning individually and include its severity, avoiding compressed repeat messages that cannot safely be classified. Error-level lines remain rejected.
 - Show up to five safe warning summaries when a recovery output is rejected, without exposing arbitrary FFmpeg text, URLs or stream metadata. No Home Assistant package/dashboard changes.

@@ -67,6 +67,16 @@ configuration:
   plex_export_format:
     name: Plex file format
     description: MKV is recommended for broad codec compatibility. MP4 may be better for some players but can fail with unsupported codecs. Neither option re-encodes audio or video.
+  plex_export_recovery_policy:
+    name: Automatic conversion recovery policy
+    description: >-
+      Applies to automatic and manual conversion. strict rejects any unrecognized warning (default).
+      review saves successfully processed but warning-bearing files to a separate sibling folder named
+      after the Plex export directory with -review appended (default /media/uhf-plex-review).
+      best_effort automatically publishes warning-only output when FFmpeg exits successfully; errors or
+      uncertain error-level output go to the review folder instead, and failed FFmpeg processes are never published.
+      Best-effort files may have timing, playback or audio synchronisation problems: inspect important recordings.
+      Original recordings are retained in all modes. Keep Plex pointed only at the export folder, not its parent or review folder.
   plex_export_existing:
     name: Convert existing recordings
     description: When enabled, include older completed recordings. When disabled, only include recordings completed after the first export startup. Applies to automatic and manual conversion.

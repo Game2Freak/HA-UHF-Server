@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError, retryTimestamps, isTimestampCorrection, summarizeRecoveryWarning } from './plex-export.mjs';
 
 test('only complete local unencrypted playlists are eligible', async t => {
@@ -215,4 +215,48 @@ test('level-prefixed warnings are classified, errors are rejected, and diagnosti
   assert.equal(summarizeRecoveryWarning('[mpegts @ 0x123] [warning] PES packet size mismatch'), 'PES packet size mismatch');
   const value = summarizeRecoveryWarning('[warning] Error reading https://example.invalid/private?token=TOPSECRET /media/private.ts');
   assert.ok(!value.includes('TOPSECRET') && !value.includes('private') && !value.includes('example.invalid'));
+});
+
+test('automatic recovery policies isolate review copies, publish warning-only best effort, and reject error-level output', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'uhf-policy-'));
+  t.after(() => fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'), folder=path.join(source,'Policy_test');
+  await fs.mkdir(folder,{recursive:true});
+  const playlist=path.join(folder,'index.m3u8');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=25','-t','4','-c:v','mpeg2video','-g','25','-bf','2','-f','hls','-hls_time','1','-hls_list_size','0',playlist]);
+  const segment=path.join(folder,'index1.ts'), bytes=await fs.readFile(segment);
+  shiftSecondVideoPacket(bytes,-4000);await fs.writeFile(segment,bytes);
+  const original=await completedPlaylist(folder);
+  for (const [policy,severity,expectedPublish,expectedReview] of [
+    ['strict','warning',false,false], ['review','warning',false,true],
+    ['best_effort','warning',true,false], ['best_effort','error',false,true]
+  ]) {
+    const target=path.join(root,policy+'-'+severity);await fs.mkdir(target);
+    let calls=0;
+    const spawnProcess=(file,args,options)=>{
+      calls++;
+      return spawn(process.execPath,['-e', `
+        const {spawnSync}=require('node:child_process');
+        const result=spawnSync(process.argv[1],process.argv.slice(2),{maxBuffer:8*1024*1024});
+        process.stdout.write(result.stdout||'');process.stderr.write(result.stderr||'');
+        if(result.status===0&&process.argv.includes('repeat+level+warning')) process.stderr.write('[${severity}] Synthetic extra media diagnostic\\n');
+        process.exit(result.status??1);
+      `,'--',file,...args],options);
+    };
+    const logs=[];
+    const exporter=createPlexExporter({source,target,recoveryPolicy:policy,spawnProcess,log:line=>logs.push(line)});
+    await exporter.scan();
+    const name=exportName('Policy_test','mkv');
+    assert.equal(exporter.snapshot().plex_export_file_count,expectedPublish?1:0,logs.join('\n'));
+    assert.equal(exporter.snapshot().plex_export_failed,expectedPublish?0:1);
+    const review=path.join(target+'-review',name);
+    if (expectedReview) {
+      assert.ok((await fs.stat(review)).size>0);
+      const before=calls;
+      await exporter.scan();
+      assert.equal(calls,before,'Must not automatically retry existing review');
+      assert.equal(exporter.snapshot().plex_export_file_count,0);
+    } else await assert.rejects(fs.stat(review),{code:'ENOENT'});
+    assert.equal((await completedPlaylist(folder)).fingerprint,original.fingerprint);
+  }
 });

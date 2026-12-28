@@ -160,8 +160,11 @@ function safeFailure(error) {
   const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, log = () => {} }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn }) {
   assertSeparate(source, target);
+  if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
+  const reviewDir = target + '-review';
+  if (recoveryPolicy !== 'strict') { assertSeparate(source, reviewDir); assertSeparate(target, reviewDir); }
   let active = false, stopped = false, inventoryActive = false, child;
   const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending', plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_last_error: null, plex_export_last_error_file: null, plex_export_retrying: false };
   const exists = async file => {
@@ -180,14 +183,15 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       '-allowed_extensions', 'ALL', ...(generateTimestamps ? ['-fflags', '+genpts'] : []), '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
       '-f', format === 'mkv' ? 'matroska' : 'mp4', output];
     await new Promise((resolve, reject) => {
-      child = spawn('ffmpeg', args, { stdio: ['ignore','pipe','pipe'] });
+      child = spawnProcess('ffmpeg', args, { stdio: ['ignore','pipe','pipe'] });
       let progressBuffer = '', errorBuffer = '', reason = null;
-      let warningBuffer = '', rejectedWarning = false, correctionCount = 0;
+      let warningBuffer = '', rejectedWarning = false, errorSeverity = false, correctionCount = 0;
       const warningReasons = new Set();
       function checkWarning(line) {
         if (!line.trim()) return;
         if (isTimestampCorrection(line)) { correctionCount++; return; }
         rejectedWarning = true;
+        if (/(?:^|\s)\[(?:error|fatal|panic)\]/i.test(warningMessage(line))) errorSeverity = true;
         if (warningReasons.size < 5) warningReasons.add(summarizeRecoveryWarning(line));
       }
       child.stdout.setEncoding('utf8');
@@ -213,7 +217,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           const lines = warningBuffer.split(/\r?\n/);
           warningBuffer = lines.pop();
           for (const line of lines) checkWarning(line);
-          if (warningBuffer.length > 8192) { rejectedWarning = true; if (warningReasons.size < 5) warningReasons.add('Oversized FFmpeg warning'); warningBuffer = ''; }
+          if (warningBuffer.length > 8192) { rejectedWarning = true; errorSeverity = true; if (warningReasons.size < 5) warningReasons.add('Oversized FFmpeg warning'); warningBuffer = ''; }
         }
         errorBuffer = (errorBuffer + chunk).slice(-8192);
         const nextReason = classifyFFmpegError(errorBuffer);
@@ -229,6 +233,10 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         if (code === 0 && rejectedWarning) {
           const error = new Error('FFmpeg recovery rejected');
           error.exportReason = 'Timestamp recovery rejected: ' + Array.from(warningReasons).join('; ') + '; original retained';
+          // Only a completed FFmpeg process may produce a review candidate.
+          error.reviewCandidate = true;
+          error.warningOnly = !errorSeverity;
+          error.reviewSummary = Array.from(warningReasons).join('; ');
           return reject(error);
         }
         const error = new Error('FFmpeg remux failed');
@@ -244,7 +252,20 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     catch { Object.assign(state, { plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'error' }); }
     finally { inventoryActive = false; }
   }
-  async function scan() {
+  async function saveReview(temp, job) {
+    // Separate sibling folder: never put a review file in the Plex library.
+    if (await fs.realpath(target) !== target || await fs.realpath(path.dirname(reviewDir)) !== path.dirname(reviewDir)) throw new Error('Storage path changed');
+    await fs.mkdir(reviewDir,{mode:0o755}).catch(e => { if (e.code !== 'EEXIST') throw e; });
+    if (await fs.realpath(reviewDir) !== reviewDir || !(await fs.lstat(reviewDir)).isDirectory()) throw new Error('Storage path changed');
+    await regular(temp);
+    const after = await completedPlaylist(job.folder);
+    if (!after || after.fingerprint !== job.recording.fingerprint) throw new Error('Recording changed during export');
+    const name = path.join(reviewDir, job.name);
+    await fs.chmod(temp, 0o644);
+    await fs.link(temp,name).catch(async e => { if (e.code !== 'EEXIST') throw e; await regular(name); });
+    return name;
+  }
+  async function scan(manualRequest = false) {
     if (active || stopped) return;
     active = true;
     Object.assign(state, { plex_export_status: 'scanning', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0 });
@@ -263,6 +284,19 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           if (await exists(final)) { state.plex_export_completed++; continue; }
           const recording = await completedPlaylist(folder);
           if (!recording || recording.modified < since) continue;
+          if (recoveryPolicy !== 'strict' && !manualRequest) {
+            let existingReview = false;
+            try {
+              if (await fs.realpath(reviewDir) === reviewDir) existingReview = await exists(path.join(reviewDir,name));
+            } catch (error) { if (error.code !== 'ENOENT') throw error; }
+            if (existingReview) {
+              state.plex_export_failed++;
+              const error = new Error('Review copy already saved');
+              error.exportReason = 'Awaiting review: ' + path.join(reviewDir,name) + '; not added to Plex';
+              failed(error,name);
+              continue;
+            }
+          }
           jobs.push({ folder, name, final, recording });
         } catch (error) { state.plex_export_failed++; failed(error, exportName(entry.name, format)); }
       }
@@ -275,7 +309,8 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         try {
           const disk = await fs.statfs(target, { bigint: true });
           if (Number(disk.bavail * disk.bsize) < job.recording.bytes * 1.1 + 128 * 1024 ** 2) throw new Error('Low export storage');
-          await retryTimestamps(
+          let acceptedWarnings = null;
+          try { await retryTimestamps(
             (generate, reason) => remux(job.recording.playlist, temp, job.recording.duration, generate, reason),
             async reason => {
               if (stopped) throw new Error('Conversion stopped');
@@ -284,7 +319,18 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
               if (!beforeRetry || beforeRetry.fingerprint !== job.recording.fingerprint) throw new Error('Recording changed during export');
               Object.assign(state, { plex_export_retrying: true, plex_export_progress_percent: null, plex_export_processed_seconds: null });
               log('Plex export retry with ' + (reason.includes('non-monotonic or invalid DTS') ? 'controlled DTS correction' : 'generated timestamps') + ': ' + job.name + ' (' + reason + ')');
-            });
+            }); }
+          catch (error) {
+            if (stopped || !error.reviewCandidate || recoveryPolicy === 'strict') throw error;
+            if (recoveryPolicy === 'best_effort' && error.warningOnly) {
+              acceptedWarnings = error.reviewSummary;
+              log('Plex export accepting completed recovery with warnings (best-effort policy): ' + job.name + ' (' + acceptedWarnings + ')');
+            } else {
+              const review = await saveReview(temp,job);
+              error.exportReason = 'Review copy saved: ' + review + '; not added to Plex. ' + error.reviewSummary;
+              throw error;
+            }
+          }
 
           if (stopped) break;
           await regular(temp);
@@ -297,7 +343,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           state.plex_export_completed++;
           state.plex_export_last_file = job.name;
           await refreshLibrary();
-          log('Plex export completed: ' + job.name);
+          log('Plex export completed: ' + job.name + (acceptedWarnings ? ' (best effort; review playback: ' + acceptedWarnings + ')' : ''));
         } catch (e) {
           if (!stopped) { state.plex_export_failed++; if (state.plex_export_retrying) log('Plex export timestamp retry unsuccessful: ' + job.name); failed(e, job.name); }
         } finally {
@@ -314,7 +360,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
   return { scan, refreshLibrary, request: () => {
     if (stopped) return 'unavailable';
     if (active) return 'busy';
-    void scan();
+    void scan(true);
     return 'accepted';
   }, snapshot: () => ({ ...state }), stop: () => { stopped = true; child?.kill('SIGTERM'); } };
 }
