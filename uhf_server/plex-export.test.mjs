@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError, retryTimestamps } from './plex-export.mjs';
+import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError, retryTimestamps, isTimestampCorrection } from './plex-export.mjs';
 
 test('only complete local unencrypted playlists are eligible', async t => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'uhf-'));
@@ -144,4 +144,66 @@ test('timestamp retry is limited to one and does not retry unrelated errors', as
   attempts.length = 0;
   await assert.rejects(retryTimestamps(async generate => { attempts.push(generate); throw otherError; }, async () => { cleaned++; }), otherError);
   assert.deepEqual(attempts, [false]);
+});
+
+// Create a synthetic MPEG-TS segment with a small backward timestamp jump.
+// Only the test fixture is changed; the exporter never rewrites source files.
+function shiftSecondVideoPacket(buffer, delta) {
+  function readTs(i) {
+    return ((buffer[i] >> 1) & 7) * 2 ** 30 + buffer[i+1] * 2 ** 22 +
+      (buffer[i+2] >> 1) * 2 ** 15 + buffer[i+3] * 2 ** 7 + (buffer[i+4] >> 1);
+  }
+  function writeTs(i) {
+    const t = (readTs(i) + delta + 2 ** 33) % 2 ** 33;
+    buffer[i] = (buffer[i] & 0xf0) | (Math.floor(t / 2 ** 30) & 7) * 2 | 1;
+    buffer[i+1] = Math.floor(t / 2 ** 22) & 255;
+    buffer[i+2] = (Math.floor(t / 2 ** 15) & 127) * 2 | 1;
+    buffer[i+3] = Math.floor(t / 2 ** 7) & 255;
+    buffer[i+4] = (t & 127) * 2 | 1;
+  }
+  let packets = 0;
+  for (let i = 0; i + 188 <= buffer.length; i += 188) {
+    if (buffer[i] !== 0x47 || !(buffer[i+1] & 0x40)) continue;
+    const type = (buffer[i+3] >> 4) & 3;
+    if (type !== 1 && type !== 3) continue;
+    const j = i + 4 + (type === 3 ? 1 + buffer[i+4] : 0);
+    if (j + 19 > i + 188 || buffer[j] || buffer[j+1] || buffer[j+2] !== 1 || buffer[j+3] < 0xe0 || buffer[j+3] > 0xef) continue;
+    if (++packets !== 2) continue;
+    const flags = buffer[j+7] >> 6;
+    assert.ok(flags === 2 || flags === 3);
+    writeTs(j+9);
+    if (flags === 3) writeTs(j+14);
+    return;
+  }
+  throw new Error('Fixture packet not found');
+}
+test('DTS recovery permits only known timestamp correction warnings', () => {
+  assert.equal(isTimestampCorrection('[mpegts @ 0x1234] DTS 215600 < 216000 out of order'),true);
+  assert.equal(isTimestampCorrection('[vost#0:0/copy @ 0xdead] Non-monotonic DTS; previous: 960, current: 956; changing to 960. This may result in incorrect timestamps in the output file.'),true);
+  assert.equal(isTimestampCorrection('corrupt packet in stream'),false);
+  assert.equal(isTimestampCorrection('Non-monotonic DTS; previous: 960, current: 956; Error submitting a packet to the muxer: Invalid argument'),false);
+});
+test('backward DTS fixture fails strict remux but recovers without dropping video packets', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'uhf-dts-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = path.join(root,'source'), target = path.join(root,'target'), folder = path.join(source,'Timestamp_test');
+  await fs.mkdir(folder,{recursive:true}); await fs.mkdir(target);
+  const playlist = path.join(folder,'index.m3u8');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=25','-t','4','-c:v','mpeg2video','-g','25','-bf','2','-f','hls','-hls_time','1','-hls_list_size','0',playlist]);
+  const segment = path.join(folder,'index1.ts');
+  const modified = await fs.readFile(segment);
+  shiftSecondVideoPacket(modified,-4000);await fs.writeFile(segment,modified);
+  const original = await completedPlaylist(folder);
+  assert.throws(() => execFileSync('ffmpeg',['-v','error','-xerror','-i',playlist,'-map','0:v','-c','copy','-f','matroska',path.join(root,'strict.mkv')],{stdio:'pipe'}), error => /non.monoton/i.test(String(error.stderr)));
+  const logs = [];
+  const exporter = createPlexExporter({source,target,log: line=>logs.push(line)});
+  await exporter.scan();
+  assert.equal(exporter.snapshot().plex_export_failed,0, logs.join('\n'));
+  assert.equal(exporter.snapshot().plex_export_completed,1);
+  assert.ok(logs.some(line=>line.includes('controlled DTS correction')));
+  const final=path.join(target,exportName('Timestamp_test','mkv'));
+  // Compare packet counts, rather than trusting successful process exit alone.
+  const packets=Number(JSON.parse(execFileSync('ffprobe',['-v','error','-count_packets','-select_streams','v','-show_entries','stream=nb_read_packets','-of','json',final],{encoding:'utf8'})).streams[0].nb_read_packets);
+  assert.equal(packets,100);
+  assert.equal((await completedPlaylist(folder)).fingerprint,original.fingerprint);
 });

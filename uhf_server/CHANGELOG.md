@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.13 — controlled DTS recovery
+- For non-monotonic DTS failures only, allow FFmpeg to make its documented timestamp adjustments on the single retry. Reject any other warning or failed process; do not re-encode or ignore unrelated media errors.
+- Regression test reproduces the strict conversion failure using synthetic MPEG-TS segments and checks all 100 video packets survive recovery. Timing may be adjusted.
+- No Home Assistant package or dashboard changes required from 0.1.12.
+
 ## 0.1.12 — timestamp recovery and actionable errors
 - On timestamp-related FFmpeg failure, retry at most once with generated presentation timestamps, without re-encoding or dropping packets. Strict validation, fresh temporary output, and original preservation remain enabled.
 - Display the failed recording and diagnostic directly on the progress card; explain missing monitoring attributes and show when timestamp recovery is running.

@@ -98,6 +98,15 @@ export function classifyFFmpegError(message) {
   if (/invalid argument/i.test(message)) return 'FFmpeg rejected a media or container parameter';
   return null;
 }
+// Recovery permits only FFmpeg's explicitly reported timestamp adjustments.
+// Reject all other stderr messages, including warnings, instead of silently
+// accepting corrupt packets, lost streams, or output errors.
+export function isTimestampCorrection(line) {
+  const message = line.trim().replace(/^\[[^\]\r\n]+ @ 0x[0-9a-f]+\]\s*/i, '');
+  return /^DTS -?\d+ < -?\d+ out of order$/i.test(message)
+    || /^Non-monoton(?:ic|ous) DTS(?: in output stream \d+:\d+)?; previous: -?\d+, current: -?\d+; changing to -?\d+\. This may result in incorrect timestamps in the output file\.$/i.test(message)
+    || /^timestamp discontinuity \(stream id=\d+\): -?\d+, new offset=\s*-?\d+$/i.test(message);
+}
 // Allow exactly one stream-copy retry on timestamp failures only. A retry
 // must start with fresh temporary output and still pass all publication checks.
 export async function retryTimestamps(attempt, prepareRetry) {
@@ -105,7 +114,7 @@ export async function retryTimestamps(attempt, prepareRetry) {
   catch (error) {
     if (!error.exportReason?.startsWith('Invalid or missing media timestamps')) throw error;
     await prepareRetry(error.exportReason);
-    return await attempt(true);
+    return await attempt(true, error.exportReason);
   }
 }
 function safeFailure(error) {
@@ -130,13 +139,20 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     state.plex_export_last_error_file = filename;
     log('Plex export deferred/failed: ' + (filename || 'scan') + ' (' + reason + ')');
   }
-  async function remux(input, output, duration, generateTimestamps = false) {
-    const args = ['-nostdin', '-v', 'error', '-xerror', '-n', '-progress', 'pipe:1', '-nostats', '-stats_period', '1', '-protocol_whitelist', 'file',
+  async function remux(input, output, duration, generateTimestamps = false, retryReason = null) {
+    const allowDtsCorrection = generateTimestamps && retryReason?.includes('non-monotonic or invalid DTS');
+    const args = ['-nostdin', '-v', allowDtsCorrection ? 'warning' : 'error', ...(allowDtsCorrection ? [] : ['-xerror']), '-n', '-progress', 'pipe:1', '-nostats', '-stats_period', '1', '-protocol_whitelist', 'file',
       '-allowed_extensions', 'ALL', ...(generateTimestamps ? ['-fflags', '+genpts'] : []), '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
       '-f', format === 'mkv' ? 'matroska' : 'mp4', output];
     await new Promise((resolve, reject) => {
       child = spawn('ffmpeg', args, { stdio: ['ignore','pipe','pipe'] });
       let progressBuffer = '', errorBuffer = '', reason = null;
+      let warningBuffer = '', rejectedWarning = false, correctionCount = 0;
+      function checkWarning(line) {
+        if (!line.trim()) return;
+        if (isTimestampCorrection(line)) { correctionCount++; return; }
+        rejectedWarning = true;
+      }
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', chunk => {
         progressBuffer += chunk;
@@ -155,13 +171,29 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       });
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', chunk => {
+        if (allowDtsCorrection) {
+          warningBuffer += chunk;
+          const lines = warningBuffer.split(/\r?\n/);
+          warningBuffer = lines.pop();
+          for (const line of lines) checkWarning(line);
+          if (warningBuffer.length > 8192) { rejectedWarning = true; warningBuffer = ''; }
+        }
         errorBuffer = (errorBuffer + chunk).slice(-8192);
         const nextReason = classifyFFmpegError(errorBuffer);
         if (nextReason && (!reason?.startsWith('Invalid or missing media timestamps') || nextReason.startsWith('Invalid or missing media timestamps') || /storage|damaged|unavailable/i.test(nextReason))) reason = nextReason;
       });
       child.once('error', reject);
       child.once('close', (code, signal) => {
-        if (code === 0) return resolve();
+        if (allowDtsCorrection && warningBuffer) checkWarning(warningBuffer);
+        if (code === 0 && !rejectedWarning) {
+          if (allowDtsCorrection) log('Plex export timestamp correction accepted: ' + correctionCount + ' timestamp adjustment messages');
+          return resolve();
+        }
+        if (code === 0 && rejectedWarning) {
+          const error = new Error('FFmpeg recovery rejected');
+          error.exportReason = 'Timestamp recovery rejected an additional media warning; original retained';
+          return reject(error);
+        }
         const error = new Error('FFmpeg remux failed');
         error.exportReason = reason || (Number.isInteger(code) ? 'FFmpeg exited with code ' + code : 'FFmpeg terminated' + (signal ? ' by ' + signal : ''));
         reject(error);
@@ -207,14 +239,14 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           const disk = await fs.statfs(target, { bigint: true });
           if (Number(disk.bavail * disk.bsize) < job.recording.bytes * 1.1 + 128 * 1024 ** 2) throw new Error('Low export storage');
           await retryTimestamps(
-            generate => remux(job.recording.playlist, temp, job.recording.duration, generate),
+            (generate, reason) => remux(job.recording.playlist, temp, job.recording.duration, generate, reason),
             async reason => {
               if (stopped) throw new Error('Conversion stopped');
               await fs.unlink(temp).catch(e => { if (e.code !== 'ENOENT') throw e; });
               const beforeRetry = await completedPlaylist(job.folder);
               if (!beforeRetry || beforeRetry.fingerprint !== job.recording.fingerprint) throw new Error('Recording changed during export');
               Object.assign(state, { plex_export_retrying: true, plex_export_progress_percent: null, plex_export_processed_seconds: null });
-              log('Plex export retry with generated timestamps: ' + job.name + ' (' + reason + ')');
+              log('Plex export retry with ' + (reason.includes('non-monotonic or invalid DTS') ? 'controlled DTS correction' : 'generated timestamps') + ': ' + job.name + ' (' + reason + ')');
             });
 
           if (stopped) break;
