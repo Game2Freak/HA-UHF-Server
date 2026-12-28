@@ -11,6 +11,29 @@ const AUTO_LOGIN_PATH = '/__uhf_ha_login';
 const LOGIN_MODULE = '/views/login.js';
 const API_MODULE = '/lib/api.js';
 const MAX_LOGIN_BYTES = 16384;
+const REV_PARAM = 'uhf_ha_rev';
+// Refresh the upstream ES-module graph for the authorized Ingress user only.
+// The version is not a credential and is never used for access control.
+export function refreshAppModule(html, prefix, revision) {
+  return html.replace(/<script\b[^>]*>/gi, tag => tag.replace(/(\bsrc\s*=\s*)(["'])([^"']+)\2/i, (m,attr,quote,src)=>{
+    if (!['./app.js','app.js','/app.js',prefix+'/app.js'].includes(src)) return m;
+    return attr+quote+prefix+'/app.js?'+REV_PARAM+'='+revision+quote;
+  }));
+}
+export function refreshModuleImports(source, revision) {
+  // Limit rewriting to literal local .js module specifiers. Do not alter external URLs,
+  // import expressions, other assets, or any authentication logic.
+  return source.replace(/(\b(?:from|import)\s*(?:\(\s*)?)(["'])(\.{1,2}\/[A-Za-z0-9_./-]+\.m?js)\2/g,
+    (_m,lead,quote,spec)=>lead+quote+spec+'?'+REV_PARAM+'='+revision+quote);
+}
+function versionedModule(target, revision) {
+  try {
+    const parsed = new URL(target,'http://127.0.0.1');
+    if (!/\.m?js$/.test(parsed.pathname) || parsed.searchParams.get(REV_PARAM)!==revision) return null;
+    parsed.searchParams.delete(REV_PARAM);
+    return parsed.pathname+parsed.search;
+  } catch {return null;}
+}
 function autoLoginAllowed(headers, config) {
   return !!config && typeof headers['x-remote-user-id'] === 'string' &&
     /^[a-f0-9]{32}$/i.test(headers['x-remote-user-id']) &&
@@ -225,6 +248,7 @@ export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, au
     else note('Supervisor user identity matched an authorized account');
   };
   const nonce = randomBytes(32).toString('hex');
+  const revision = randomBytes(8).toString('hex');
   const lastAttempts = new Map();
   let recentAttempts = [];
   const server=http.createServer(async(req,res)=>{
@@ -258,20 +282,25 @@ export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, au
       return res.end(browserShim(prefix));
     }
     const authModule = modulePath===LOGIN_MODULE || modulePath===API_MODULE;
+    const versionedPath = isAutoUser ? versionedModule(req.url,revision) : null;
+    const moduleRefresh = !!versionedPath || (isAutoUser && authModule);
+    if (isAutoUser && modulePath==='/app.js') note('main app module requested');
+    if (isAutoUser && versionedPath) note('versioned JavaScript module requested');
     if (authModule) {
       identityNote(req,isAutoUser);
       note(modulePath===LOGIN_MODULE?'login module requested':'API module requested');
     }
     const forwardHeaders = requestHeaders(req,upstreamPort,prefix);
-    if (authModule) { delete forwardHeaders['if-none-match']; delete forwardHeaders['if-modified-since']; }
-    const proxy=http.request({hostname:'127.0.0.1',port:upstreamPort,method:req.method,path:req.url,headers:forwardHeaders}, upstream=>{
+    if (authModule || moduleRefresh) { delete forwardHeaders['if-none-match']; delete forwardHeaders['if-modified-since']; }
+    const proxy=http.request({hostname:'127.0.0.1',port:upstreamPort,method:req.method,path:versionedPath || req.url,headers:forwardHeaders}, upstream=>{
       const headers=responseHeaders(upstream.headers,prefix,upstreamPort);
       const type=String(headers['content-type']||'').toLowerCase();
-      if (authModule) headers['cache-control']='no-store';
+      if (authModule || moduleRefresh) headers['cache-control']='no-store';
       const rewriteAuth = isAutoUser && authModule && /javascript|ecmascript/.test(type);
+      const rewriteModules = moduleRefresh && /javascript|ecmascript/.test(type);
       const rewrite=req.method==='GET' && upstream.statusCode===200 && (!headers['content-encoding'] || headers['content-encoding']==='identity') &&
         !(headers['content-disposition']||'').toString().startsWith('attachment') &&
-        (rewriteAuth || type.includes('text/html') || type.includes('text/css') || /(?:mpegurl|m3u8)/.test(type));
+        (rewriteModules || rewriteAuth || type.includes('text/html') || type.includes('text/css') || /(?:mpegurl|m3u8)/.test(type));
       if (!rewrite) {
         if (isAutoUser && authModule) note('authentication module response not eligible for compatibility hook');
         res.writeHead(upstream.statusCode||502,headers);
@@ -289,16 +318,22 @@ export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, au
       upstream.on('end',()=>{
         if (res.writableEnded || res.destroyed) return;
         let body=Buffer.concat(chunks).toString('utf8');
-        if (rewriteAuth) {
+        if (rewriteModules || rewriteAuth) {
           const original=body;
-          body=addOptionalLogin(body,modulePath,nonce);
+          if (rewriteAuth) body=addOptionalLogin(body,modulePath,nonce);
           if (modulePath===LOGIN_MODULE) note(body===original?'login module compatibility check failed':'login module compatibility hook attached');
-          else note(body===original?'API module compatibility check failed':'API module compatibility hook attached');
+          else if (modulePath===API_MODULE) note(body===original?'API module compatibility check failed':'API module compatibility hook attached');
+          body=refreshModuleImports(body,revision);
         }
         else if (type.includes('text/html')) {
           identityNote(req,isAutoUser);
           if (!body.trim()) return sendError(res,502,'UHF returned an empty web page. Check the UHF Server add-on logs.');
           body=rewriteHtml(body,prefix);
+          if (isAutoUser) {
+            const before=body;
+            body=refreshAppModule(body,prefix,revision);
+            note(body===before?'main app module not found in HTML':'main app module cache refresh attached');
+          }
         } else if(type.includes('text/css')) body=rewriteCss(body,prefix);
         else body=rewritePlaylist(body,prefix);
         delete headers['content-length'];delete headers['etag'];delete headers['content-md5'];delete headers['last-modified'];delete headers['content-encoding'];

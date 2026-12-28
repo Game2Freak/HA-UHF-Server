@@ -174,3 +174,40 @@ test('failed upstream sign-in does not disclose password and preserves original 
   const production=await start(t,createIngress({upstreamPort,autoLogin:config}));
   assert.equal((await fetch('http://127.0.0.1:'+production+'/__uhf_ha_login',{method:'POST',headers})).status,403);
 });
+
+test('authorized Ingress HTML refreshes only the local module graph without caching or exposing passwords',async t=>{
+  const id='e'.repeat(32), secret='synthetic-cache-test';
+  const html='<html><head></head><body><script type="module" src="./app.js"></script></body></html>';
+  const app='import { login } from "./views/login.js"; import("./lib/api.js"); import("https://example.test/asset.js");';
+  const login='import { signInWithPassword } from "../lib/api.js"; export async function renderLogin(){ if (methods.password_required) { return manualForm(); } }';
+  const api='export async function signInWithPassword(p) { write(TOKEN_KEY, token.id_token); }';
+  const routes={'/app.js':app,'/views/login.js':login,'/lib/api.js':api};
+  const fake=http.createServer((req,res)=>{
+    if(req.url==='/') {res.writeHead(200,{'Content-Type':'text/html'});return res.end(html);}
+    if(routes[req.url]) {
+      assert.equal(req.headers['if-none-match'],undefined);
+      res.writeHead(200,{'Content-Type':'application/javascript','Cache-Control':'max-age=86400','ETag':'"stale"'});
+      return res.end(routes[req.url]);
+    }
+    res.writeHead(404);res.end();
+  });
+  const upstreamPort=await start(t,fake);
+  const port=await start(t,createIngress({upstreamPort,allowedAddress:'127.0.0.1',autoLogin:{userIds:[id],password:secret}}));
+  const base='http://127.0.0.1:'+port, headers={...ingressHeaders,'X-Remote-User-Id':id};
+  const result=await(await fetch(base+'/',{headers})).text();
+  const rev=result.match(/app\.js\?uhf_ha_rev=([a-f0-9]{16})/)[1];
+  const script=await fetch(base+'/app.js?uhf_ha_rev='+rev,{headers:{...headers,'If-None-Match':'"stale"'}});
+  assert.equal(script.headers.get('cache-control'),'no-store');
+  const text=await script.text();
+  assert.ok(text.includes('./views/login.js?uhf_ha_rev='+rev));
+  assert.ok(text.includes('./lib/api.js?uhf_ha_rev='+rev));
+  assert.ok(text.includes('https://example.test/asset.js"'));
+  const patched=await(await fetch(base+'/views/login.js?uhf_ha_rev='+rev,{headers})).text();
+  assert.match(patched,/uhfHaSignIn/);
+  assert.ok(patched.includes('../lib/api.js?uhf_ha_rev='+rev));
+  const apiPatched=await(await fetch(base+'/lib/api.js?uhf_ha_rev='+rev,{headers})).text();
+  assert.match(apiPatched,/uhfHaSignIn/);
+  assert.ok(!apiPatched.includes(secret));
+  const normal=await(await fetch(base+'/',{headers:ingressHeaders})).text();
+  assert.ok(!normal.includes('uhf_ha_rev'));
+});

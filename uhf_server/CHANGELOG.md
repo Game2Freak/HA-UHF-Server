@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.8 — Ingress asset refresh
+- Refreshes the local UHF JavaScript module graph for explicitly authorized automatic-login accounts, to prevent stale cached login modules from skipping the compatibility hook.
+- Existing password checks, direct access, manual sign-in and recording behavior unchanged.
+- Tested with a synthetic UHF module graph; live compatibility remains to be verified.
+
 ## 0.1.7 — Ingress sign-in diagnostics
 - Adds rate-limited, redacted messages for account matching, upstream compatibility hooks and the normal password-login result.
 - No changes to access permissions, stored credentials, recording behavior or manual sign-in fallback.
