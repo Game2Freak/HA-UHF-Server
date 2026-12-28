@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.11 — conversion progress and diagnostics
+- Uses actual FFmpeg output timestamps and playlist duration to estimate active file progress; unknown duration is reported without a fabricated percentage.
+- Captures bounded error output and exposes safe diagnostic categories and failed recording names without logging arbitrary stderr. Strict conversion validation and original preservation remain unchanged.
+- Updated HA monitoring package polls every five seconds for progress and the Plex dashboard card displays the progress bar and last error.
+
 ## 0.1.10 — clearer Home Assistant package and secrets setup
 - Configuration help now explicitly identifies the manual package files, required secrets, setup order and dashboard prerequisites.
 - Expanded Documentation tab and repository README. No access to Home Assistant configuration added; no conversion or sign-in behavior changed.

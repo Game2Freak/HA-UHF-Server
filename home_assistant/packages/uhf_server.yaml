@@ -5,7 +5,7 @@ rest:
     method: GET
     headers:
       X-UHF-Monitor-Token: !secret uhf_monitor_token
-    scan_interval: 30
+    scan_interval: 5
     timeout: 10
     sensor:
       - name: UHF Monitor
@@ -43,6 +43,12 @@ rest:
           - plex_export_file_count
           - plex_export_recent_files
           - plex_export_inventory_status
+          - plex_export_current_file
+          - plex_export_progress_percent
+          - plex_export_processed_seconds
+          - plex_export_duration_seconds
+          - plex_export_last_error
+          - plex_export_last_error_file
 
 template:
   - binary_sensor:

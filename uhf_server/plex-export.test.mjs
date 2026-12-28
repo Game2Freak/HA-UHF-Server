@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports } from './plex-export.mjs';
+import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError } from './plex-export.mjs';
 
 test('only complete local unencrypted playlists are eligible', async t => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'uhf-'));
@@ -15,6 +15,7 @@ test('only complete local unencrypted playlists are eligible', async t => {
   assert.equal(await completedPlaylist(dir), null);
   await fs.appendFile(playlist, '#EXT-X-ENDLIST\n');
   assert.equal((await completedPlaylist(dir)).bytes, 4);
+  assert.equal((await completedPlaylist(dir)).duration, 2);
   for (const ref of ['../segment.ts', 'https://example.com/test.ts', '#EXT-X-KEY:METHOD=AES-128,URI="key"\nsegment.ts']) {
     await fs.writeFile(playlist, '#EXTM3U\n#EXTINF:2,\n' + ref + '\n#EXT-X-ENDLIST\n');
     await assert.rejects(completedPlaylist(dir));
@@ -90,4 +91,36 @@ test('export inventory includes both formats and persists independently of sourc
   assert.equal(exporter.snapshot().plex_export_file_count, 2);
   await fs.unlink(path.join(target, older));
   assert.equal((await listExports(target)).plex_export_file_count, 1);
+});
+
+test('progress derives from media timestamps and never signals completion early', () => {
+  assert.equal(progressPercent(5000000, 10), 50);
+  assert.equal(progressPercent(10000000, 10), 99);
+  assert.equal(progressPercent(-100000, 10), 0);
+  assert.equal(progressPercent(123, null), null);
+  assert.equal(progressPercent(123, 0), null);
+  assert.equal(classifyFFmpegError('Error: Can not write packet with unknown timestamp'), 'Invalid or missing media timestamps');
+  assert.equal(classifyFFmpegError('No space left on device'), 'Export storage full');
+  assert.equal(classifyFFmpegError('https://private.example/secret'), null);
+});
+test('bad recording reports a sanitized diagnostic and no completed output', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'uhf-error-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'source'), target = path.join(root, 'target'), folder = path.join(source, 'Broken');
+  await fs.mkdir(folder, {recursive:true}); await fs.mkdir(target);
+  await fs.writeFile(path.join(folder,'segment.ts'),'not valid video');
+  await fs.writeFile(path.join(folder,'index.m3u8'),'#EXTM3U\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST\n');
+  const logs = [];
+  const exporter = createPlexExporter({source,target,log: line => logs.push(line)});
+  await exporter.scan();
+  const result = exporter.snapshot();
+  assert.equal(result.plex_export_status, 'error');
+  assert.equal(result.plex_export_failed, 1);
+  assert.equal(result.plex_export_file_count, 0);
+  assert.ok(result.plex_export_last_error);
+  assert.equal(result.plex_export_last_error_file, exportName('Broken','mkv'));
+  assert.equal(result.plex_export_progress_percent, null);
+  assert.deepEqual(await fs.readdir(target), []);
+  assert.ok((await fs.stat(path.join(folder,'segment.ts'))).size > 0);
+  assert.ok(logs.every(line => !line.includes(root)));
 });

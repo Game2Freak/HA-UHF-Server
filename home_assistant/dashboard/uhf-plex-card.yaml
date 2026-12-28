@@ -19,11 +19,51 @@ cards:
       **Queued:** {{ state_attr('sensor.uhf_monitor','plex_export_pending') if state_attr('sensor.uhf_monitor','plex_export_pending') is not none else 'Not yet reported' }} · **Failed:** {{ state_attr('sensor.uhf_monitor','plex_export_failed') if state_attr('sensor.uhf_monitor','plex_export_failed') is not none else 'Not yet reported' }}
 
       {% if status == 'error' %}
-      Check the UHF add-on log for conversion errors. Original recordings are retained.
+      {% set reason = state_attr('sensor.uhf_monitor','plex_export_last_error') %}
+      {% set failed_file = state_attr('sensor.uhf_monitor','plex_export_last_error_file') %}
+      {% if failed_file %}**Failed recording:** {{ failed_file | e }}{% endif %}
+
+      {% if reason %}**Reason:** {{ reason | e }}{% else %}Check the UHF add-on log for conversion errors.{% endif %}
+
+      Original recordings are retained.
       {% endif %}
       {% endif %}
       {% if not is_state('binary_sensor.uhf_plex_manual_available','on') or not has_value('script.uhf_convert_recordings_now') %}
       Manual conversion unavailable — check the manual conversion package and add-on token.
+      {% endif %}
+  - type: markdown
+    title: Conversion progress
+    content: |-
+      {% set status = state_attr('sensor.uhf_monitor','plex_export_status') %}
+      {% set name = state_attr('sensor.uhf_monitor','plex_export_current_file') %}
+      {% set pct = state_attr('sensor.uhf_monitor','plex_export_progress_percent') %}
+      {% set processed = state_attr('sensor.uhf_monitor','plex_export_processed_seconds') %}
+      {% set duration = state_attr('sensor.uhf_monitor','plex_export_duration_seconds') %}
+      {% if not is_state('sensor.uhf_monitor','online') %}
+      Monitoring unavailable.
+      {% elif status == 'scanning' %}
+      Scanning completed recordings…
+      {% elif status == 'converting' and name %}
+      **{{ name | e }}**
+
+      {% if pct is number %}
+      {% set blocks = (pct / 5) | int %}
+      `{{ '█' * blocks }}{{ '░' * (20 - blocks) }}` **{{ pct }}%**
+
+      {% if processed is number and duration is number %}Media processed: {{ processed }} / {{ duration }} seconds.{% endif %}
+      {% else %}
+      Converting — waiting for media timestamps.
+
+      {% if processed is number %}Media processed: {{ processed }} seconds.{% endif %}
+      {% endif %}
+      {% elif status == 'error' %}
+      Conversion needs attention. See the error above.
+      {% elif status == 'idle' %}
+      No conversion running.
+      {% elif status == 'disabled' %}
+      Conversion is disabled.
+      {% else %}
+      Waiting for conversion status.
       {% endif %}
   - type: conditional
     conditions:
