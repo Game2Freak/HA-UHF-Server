@@ -44,7 +44,7 @@ configuration:
   plex_export:
     name: Automatic Plex conversion
     description: >-
-      Automatically copies completed local recordings into a separate Plex-compatible MKV or MP4 file without re-encoding.
+      Automatically exports completed local recordings as MKV, MP4 or native TS without re-encoding.
       Original UHF recordings are retained. Automatic conversion itself does not require a Home Assistant YAML package.
       To see conversion status and exported files on your dashboard, install or update the uhf_server.yaml monitoring
       package as described under Home Assistant monitoring token and in the Documentation tab.
@@ -63,10 +63,10 @@ configuration:
       See the Documentation tab for copyable YAML and dashboard setup. Leave blank if you do not use manual conversion.
   plex_export_directory:
     name: Plex export folder
-    description: Separate writable folder under /media for finished MKV or MP4 files. Default /media/uhf-plex is accessible through the Home Assistant media Samba share if enabled. Plex should scan this folder, not the original UHF folder.
+    description: Separate writable folder under /media for finished MKV, MP4 or native TS files. Default /media/uhf-plex is accessible through the Home Assistant media Samba share if enabled. Plex should scan this folder, not the original UHF folder.
   plex_export_format:
     name: Plex file format
-    description: MKV is recommended for broad codec compatibility. MP4 may be better for some players but can fail with unsupported codecs. Neither option re-encodes audio or video.
+    description: TS copies the native completed index.ts produced by UHF single-file recordings without FFmpeg or timestamp modifications. Enable UHF native single-file recordings for future recordings. Older segmented recordings require the UHF Library single-file download. MKV and MP4 use FFmpeg stream-copy and do not re-encode audio or video.
   plex_export_recovery_policy:
     name: Automatic conversion recovery policy
     description: >-

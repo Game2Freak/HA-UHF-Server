@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.16 — native UHF TS export
+- New TS output mode copies a completed UHF native index.ts directly with byte-based progress. No FFmpeg remux or timestamp changes.
+- Confirm the playlist references only index.ts and, if byte ranges are present, covers the entire file; validate MPEG-TS framing, unchanged source and matching copy size before atomic publication.
+- Older segmented recordings are not silently concatenated; use UHF Library single-file download. TS files appear in the existing export inventory.
+- No HA package/dashboard changes from 0.1.12.
+
 ## 0.1.15 — configurable automatic recovery
 - Strict remains the default; review saves warning-bearing, successfully processed candidates outside Plex; best_effort automatically exports successfully processed files with warnings only. Failed FFmpeg processes never publish.
 - Review copies are never counted as completed Plex exports or overwritten, and automatic scans skip existing review copies. Original recordings and existing authentication remain unchanged.

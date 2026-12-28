@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
 
-export const ADDON_VERSION = '0.1.15';
+export const ADDON_VERSION = '0.1.16';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -48,7 +48,7 @@ export function validateOptions(raw) {
   if (!path.isAbsolute(options.plex_export_directory) || !target.startsWith('/media/')) throw new Error('plex_export_directory must be below /media');
   options.plex_export_directory = target;
   if (!['strict','review','best_effort'].includes(options.plex_export_recovery_policy)) throw new Error('Invalid Plex recovery policy');
-  if (!['mkv', 'mp4'].includes(options.plex_export_format)) throw new Error('Invalid plex_export_format');
+  if (!['mkv', 'mp4', 'ts'].includes(options.plex_export_format)) throw new Error('Invalid plex_export_format');
   if (options.plex_export_manual_token && (!/^[A-Za-z0-9._~-]{32,128}$/.test(options.plex_export_manual_token) || options.plex_export_manual_token === options.monitor_token || options.plex_export_manual_token === options.server_password)) throw new Error('Set a distinct 32–128 character Plex manual token.');
   if (options.plex_export || options.plex_export_manual_token) {
     assertSeparate(dir, target);

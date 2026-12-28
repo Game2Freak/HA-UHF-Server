@@ -260,3 +260,33 @@ test('automatic recovery policies isolate review copies, publish warning-only be
     assert.equal((await completedPlaylist(folder)).fingerprint,original.fingerprint);
   }
 });
+
+test('native UHF single-file TS export copies exact bytes, never calls FFmpeg, and preserves segmented sources', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(),'uhf-native-ts-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'),target=path.join(root,'target'),folder=path.join(source,'Native_recording');
+  const older=path.join(source,'Old_recording');
+  await fs.mkdir(folder,{recursive:true});await fs.mkdir(target);await fs.mkdir(older);
+  const playlist=path.join(folder,'index.m3u8');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=25','-t','3','-c:v','mpeg2video','-g','25','-hls_time','1','-hls_list_size','0','-hls_flags','single_file','-hls_segment_filename',path.join(folder,'index.ts'),'-f','hls',playlist]);
+  const original=await completedPlaylist(folder);
+  assert.equal(original.nativeTs,path.join(folder,'index.ts'));
+  const originalBytes=await fs.readFile(original.nativeTs);
+  await fs.writeFile(path.join(older,'segment.ts'),originalBytes);
+  await fs.writeFile(path.join(older,'index.m3u8'),'#EXTM3U\n#EXTINF:3,\nsegment.ts\n#EXT-X-ENDLIST\n');
+  const logs=[];
+  const exporter=createPlexExporter({source,target,format:'ts',log:line=>logs.push(line),spawnProcess:()=>{throw new Error('FFmpeg must not run in native TS mode');}});
+  await exporter.scan();
+  const result=exporter.snapshot();
+  assert.equal(result.plex_export_completed,1,logs.join('\n'));
+  assert.equal(result.plex_export_failed,1);
+  assert.equal(result.plex_export_file_count,1);
+  assert.match(result.plex_export_last_error,/UHF Library single-file download/);
+  const final=path.join(target,exportName('Native_recording','ts'));
+  assert.deepEqual(await fs.readFile(final),originalBytes);
+  assert.equal((await completedPlaylist(folder)).fingerprint,original.fingerprint);
+  assert.equal((await fs.readdir(target)).length,1);
+  // A partial byte-range playlist must not be accepted as native merged media.
+  await fs.writeFile(playlist,'#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:188@0\nindex.ts\n#EXT-X-ENDLIST\n');
+  assert.equal((await completedPlaylist(folder)).nativeTs,null);
+});

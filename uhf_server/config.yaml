@@ -1,5 +1,5 @@
 name: UHF Server
-version: "0.1.15"
+version: "0.1.16"
 slug: uhf_server
 url: https://github.com/Game2Freak/HA-UHF-Server/tree/main/uhf_server
 description: Local UHF DVR server with Home Assistant storage and health monitoring, optional Plex export
@@ -61,7 +61,7 @@ schema:
   plex_export: bool
   plex_export_manual_token: password
   plex_export_directory: str
-  plex_export_format: list(mkv|mp4)
+  plex_export_format: list(mkv|mp4|ts)
   plex_export_recovery_policy: list(strict|review|best_effort)
   plex_export_existing: bool
   log_level: list(DEBUG|INFO|WARNING|ERROR|CRITICAL)

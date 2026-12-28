@@ -14,7 +14,7 @@
 | `plex_export` | false | Enable automatic finished recording export. |
 | `plex_export_manual_token` | empty | Optional separate 32–128 character secret for manual export; never reuse the monitor or UHF password. |
 | `plex_export_directory` | `/media/uhf-plex` | Separate writable folder below /media; parent must already exist. |
-| `plex_export_format` | mkv | MKV or MP4 (codec compatibility varies). |
+| `plex_export_format` | mkv | MKV or MP4 stream-copy, or TS direct copy of a completed native UHF index.ts. |
 | `plex_export_existing` | true | Include completed older recordings; false uses the first enabled startup timestamp. |
 | `log_level` | INFO | Upstream verbosity. DEBUG may show sensitive stream details, so avoid sharing unredacted debug logs. |
 | `scan_interval` | 300 | Seconds between recording file inventory scans, 60–3600. |
@@ -93,3 +93,6 @@ From 0.1.14, timestamp recovery emits individual severity-labelled warnings (no 
 
 ## Automatic recovery policy (0.1.15)
 The recovery-policy dropdown defaults to strict. Select review to automatically keep a successfully processed file with unrecognized warnings in the separate sibling directory (default /media/uhf-plex-review), or best_effort to automatically publish warning-only output when FFmpeg finishes successfully. An error-level diagnostic with a successful FFmpeg exit goes to the review folder in best_effort mode; a nonzero exit is never published. Recovered outputs are not guaranteed to play correctly; inspect playback and audio sync. Originals remain available and existing output files are not overwritten. Keep Plex pointed specifically at the export directory and not the parent or review folder. An existing review file suppresses repeated automatic attempts for its source name; a manual scan may retry without overwriting the review copy. No Home Assistant changes are necessary from 0.1.12.
+
+## Native UHF TS export (0.1.16)
+Enable UHF native single-file recordings and set Plex file format to ts. UHF 2.2.0 and newer merges new finished recordings into index.ts with its companion playlist. The exporter copies that native file unchanged, without invoking FFmpeg or rewriting timestamps, using validated completed playlist references and atomic publication. Existing segmented recordings are not merged by this mode; use the UHF web library's single-file download for them and copy the downloaded file to the Plex export folder after checking playback. The native download is not yet automated. Existing MKV, MP4 and TS exports are inventoried together. The previous recovery policy does not apply to TS copy mode. No dashboard or HA package update is needed from 0.1.12.

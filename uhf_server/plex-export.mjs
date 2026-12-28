@@ -1,4 +1,6 @@
-import { promises as fs } from 'node:fs';
+import { promises as fs, constants as fsConstants, createWriteStream } from 'node:fs';
+import { Transform } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -28,14 +30,32 @@ export async function completedPlaylist(folder) {
     names.add(name);
   };
   let segments = 0, duration = 0, durations = 0;
+  let nativeRangeEnd = 0, nativeRangeCount = 0, nativeRangeValid = true, pendingRange = null, hasMap = false;
   for (const line of lines) {
-    if (!line.startsWith('#')) { local(line); segments++; continue; }
+    if (!line.startsWith('#')) {
+      local(line); segments++;
+      if (pendingRange) {
+        const offset = pendingRange.offset ?? nativeRangeEnd;
+        if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(pendingRange.length) || !Number.isSafeInteger(offset + pendingRange.length) || pendingRange.length <= 0 || offset !== nativeRangeEnd) nativeRangeValid = false;
+        nativeRangeEnd = offset + pendingRange.length;
+        nativeRangeCount++;
+        pendingRange = null;
+      }
+      continue;
+    }
+    if (line.startsWith('#EXT-X-BYTERANGE:')) {
+      const match = /^#EXT-X-BYTERANGE:(\d+)(?:@(\d+))?$/.exec(line);
+      if (pendingRange || !match) nativeRangeValid = false;
+      if (match) pendingRange = { length: Number(match[1]), offset: match[2] === undefined ? null : Number(match[2]) };
+      continue;
+    }
     if (line.startsWith('#EXTINF:')) {
       const seconds = Number(line.slice(8).split(',')[0]);
       if (Number.isFinite(seconds) && seconds > 0) { duration += seconds; durations++; }
     } else if (line.startsWith('#EXT-X-KEY:')) {
       if (line !== '#EXT-X-KEY:METHOD=NONE') throw new Error('Encrypted recording unsupported');
     } else if (line.startsWith('#EXT-X-MAP:')) {
+      hasMap = true;
       const match = line.match(/^#EXT-X-MAP:URI="([^"]+)"(?:,BYTERANGE="\d+(?:@\d+)?")?$/);
       if (!match) throw new Error('Unsupported initialization segment');
       local(match[1]);
@@ -51,7 +71,10 @@ export async function completedPlaylist(folder) {
     bytes += s.size;
     fingerprint.update(JSON.stringify([name, s.size, s.mtimeMs, s.ino]));
   }
-  return { playlist, bytes, duration: durations === segments && Number.isFinite(duration) ? duration : null, modified: st.mtimeMs, fingerprint: fingerprint.digest('hex') };
+  const nativeTs = names.size === 1 && names.has('index.ts') && !hasMap && !pendingRange && nativeRangeValid &&
+    ((segments === 1 && nativeRangeCount === 0) || (nativeRangeCount === segments && nativeRangeEnd === bytes))
+    ? path.join(folder,'index.ts') : null;
+  return { playlist, bytes, nativeTs, duration: durations === segments && Number.isFinite(duration) ? duration : null, modified: st.mtimeMs, fingerprint: fingerprint.digest('hex') };
 }
 export function exportName(name, format) {
   const clean = name.replace(/_/g, ' ').replace(/[^\p{L}\p{N} .()-]/gu, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+|\.+$/g, '').slice(0, 48) || 'Recording';
@@ -65,7 +88,7 @@ export async function listExports(target) {
   let count = 0, visited = 0;
   for await (const entry of await fs.opendir(target)) {
     if (++visited > 20000) throw new Error('Export inventory limit exceeded');
-    if (!entry.isFile() || !/^[\p{L}\p{N} .()-]+ \[[a-f0-9]{10}\]\.(mkv|mp4)$/u.test(entry.name)) continue;
+    if (!entry.isFile() || !/^[\p{L}\p{N} .()-]+ \[[a-f0-9]{10}\]\.(mkv|mp4|ts)$/u.test(entry.name)) continue;
     let stat;
     try { stat = await fs.lstat(path.join(target, entry.name)); }
     catch (error) { if (error.code === 'ENOENT') continue; throw error; }
@@ -157,7 +180,7 @@ function safeFailure(error) {
   if (error.code === 'EACCES' || error.code === 'EPERM' || error.code === 'EROFS') return 'Storage permission denied';
   if (error.code === 'EXDEV' || error.code === 'ENOTSUP' || error.code === 'EOPNOTSUPP') return 'Export storage does not support atomic publication';
   if (error.code === 'ENOENT') return 'Required file or program unavailable';
-  const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export'];
+  const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export','Native TS file is incomplete or not MPEG-TS','Native TS copy size mismatch'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
 export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn }) {
@@ -165,7 +188,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
   if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
   const reviewDir = target + '-review';
   if (recoveryPolicy !== 'strict') { assertSeparate(source, reviewDir); assertSeparate(target, reviewDir); }
-  let active = false, stopped = false, inventoryActive = false, child;
+  let active = false, stopped = false, inventoryActive = false, child, copyAbort;
   const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending', plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_last_error: null, plex_export_last_error_file: null, plex_export_retrying: false };
   const exists = async file => {
     try { await regular(file); return true; }
@@ -245,6 +268,25 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       });
     }).finally(() => { child = undefined; });
   }
+  async function copyNativeTs(recording, temp) {
+    const file = await fs.open(recording.nativeTs, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.size !== recording.bytes || stat.size < 564 || stat.size % 188 !== 0) throw new Error('Native TS file is incomplete or not MPEG-TS');
+      const header = Buffer.alloc(564);
+      const { bytesRead } = await file.read(header,0,header.length,0);
+      if (bytesRead !== header.length || header[0] !== 0x47 || header[188] !== 0x47 || header[376] !== 0x47) throw new Error('Native TS file is incomplete or not MPEG-TS');
+      let copied = 0;
+      copyAbort = new AbortController();
+      const progress = new Transform({transform(chunk,encoding,callback) {
+        copied += chunk.length;
+        state.plex_export_progress_percent = Math.min(99,Math.floor(copied/stat.size*100));
+        callback(null,chunk);
+      }});
+      await pipeline(file.createReadStream({start:0,autoClose:false}),progress,createWriteStream(temp,{flags:'wx',mode:0o600}),{signal:copyAbort.signal});
+      if (copied !== stat.size || (await regular(temp)).size !== stat.size) throw new Error('Native TS copy size mismatch');
+    } finally { copyAbort = undefined; await file.close(); }
+  }
   async function refreshLibrary() {
     if (inventoryActive || stopped) return;
     inventoryActive = true;
@@ -284,6 +326,13 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           if (await exists(final)) { state.plex_export_completed++; continue; }
           const recording = await completedPlaylist(folder);
           if (!recording || recording.modified < since) continue;
+          if (format === 'ts' && !recording.nativeTs) {
+            state.plex_export_failed++;
+            const error = new Error('Native TS unavailable');
+            error.exportReason = 'No completed native index.ts for this recording; use the UHF Library single-file download for older recordings';
+            failed(error,name);
+            continue;
+          }
           if (recoveryPolicy !== 'strict' && !manualRequest) {
             let existingReview = false;
             try {
@@ -310,7 +359,10 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           const disk = await fs.statfs(target, { bigint: true });
           if (Number(disk.bavail * disk.bsize) < job.recording.bytes * 1.1 + 128 * 1024 ** 2) throw new Error('Low export storage');
           let acceptedWarnings = null;
-          try { await retryTimestamps(
+          if (format === 'ts') {
+            log('Plex export copying native UHF TS: ' + job.name);
+            await copyNativeTs(job.recording,temp);
+          } else try { await retryTimestamps(
             (generate, reason) => remux(job.recording.playlist, temp, job.recording.duration, generate, reason),
             async reason => {
               if (stopped) throw new Error('Conversion stopped');
@@ -362,5 +414,5 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     if (active) return 'busy';
     void scan(true);
     return 'accepted';
-  }, snapshot: () => ({ ...state }), stop: () => { stopped = true; child?.kill('SIGTERM'); } };
+  }, snapshot: () => ({ ...state }), stop: () => { stopped = true; child?.kill('SIGTERM'); copyAbort?.abort(); } };
 }
