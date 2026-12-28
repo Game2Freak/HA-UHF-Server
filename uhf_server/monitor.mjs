@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
 
-export const ADDON_VERSION = '0.1.5';
+export const ADDON_VERSION = '0.1.6';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -19,7 +19,7 @@ const log = (message) => console.log(`[uhf-ha] ${message}`);
 
 export function validateOptions(raw) {
   const options = {
-    server_password: '', allow_unprotected_server: false, monitor_token: '', ingress_auto_login: false, ingress_auto_login_user_id: '',
+    server_password: '', allow_unprotected_server: false, monitor_token: '', ingress_auto_login: false, ingress_auto_login_users: [], ingress_auto_login_user_id: '',
     recordings_directory: '/media/uhf', commercial_detection: false,
     single_file_recordings: false, plex_export: false, plex_export_directory: '/media/uhf-plex',
     plex_export_format: 'mkv', plex_export_manual_token: '', plex_export_existing: true, log_level: 'INFO', scan_interval: 300,
@@ -53,6 +53,16 @@ export function validateOptions(raw) {
   if (!['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'].includes(options.log_level)) throw new Error('Invalid log_level');
   if (!Number.isInteger(options.scan_interval) || options.scan_interval < 60 || options.scan_interval > 3600) throw new Error('scan_interval must be 60–3600 seconds');
   return options;
+}
+
+// The new named list takes precedence over the legacy single-user setting.
+export function resolveIngressUsers(options) {
+  if (!Array.isArray(options.ingress_auto_login_users) || options.ingress_auto_login_users.length > 32) return [];
+  const entries = options.ingress_auto_login_users;
+  if (entries.some(e => !e || typeof e.name !== 'string' || typeof e.user_id !== 'string' || !/^[a-f0-9]{32}$/i.test(e.user_id.trim()))) return [];
+  const legacy = options.ingress_auto_login_user_id;
+  if (!entries.length && typeof legacy === 'string' && /^[a-f0-9]{32}$/i.test(legacy.trim())) return [legacy.trim().toLowerCase()];
+  return [...new Set(entries.map(e => e.user_id.trim().toLowerCase()))];
 }
 
 export async function prepareDirectory(dir, mediaRoot = '/media') {
@@ -296,9 +306,10 @@ async function main() {
     ...diskData, ...files, ...(exporter?.snapshot() ?? { plex_export_enabled: options.plex_export, plex_export_manual_available: false, plex_export_status: exportStatus }) });
   const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot, exportToken: options.plex_export_manual_token, requestExport: exporter ? () => stopping ? 'unavailable' : exporter.request() : undefined });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(8099, '0.0.0.0', resolve); });
-  const autoLogin = options.ingress_auto_login && options.server_password && /^[a-f0-9]{32}$/i.test(options.ingress_auto_login_user_id)
-    ? { userId: options.ingress_auto_login_user_id, password: options.server_password } : null;
-  if (options.ingress_auto_login && !autoLogin) log('Ingress auto-login unavailable: configure an explicit Home Assistant user ID and keep the UHF password set. Manual sign-in remains available.');
+  const allowedUsers = resolveIngressUsers(options);
+  const autoLogin = options.ingress_auto_login && options.server_password && allowedUsers.length
+    ? { userIds: allowedUsers, password: options.server_password } : null;
+  if (options.ingress_auto_login && !autoLogin) log('Ingress auto-login unavailable: configure valid Home Assistant account IDs and keep the UHF password set. Manual sign-in remains available.');
   const ingress = createIngress({ autoLogin });
   await new Promise((resolve, reject) => { ingress.once('error', reject); ingress.listen(8100, '0.0.0.0', resolve); });
   log('Home Assistant Ingress listening on private port 8100.');

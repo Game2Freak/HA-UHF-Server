@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
-import { validateOptions, prepareDirectory, getDisk, inventory, createMonitor, probe, safeName, uhfEnvironment, authorized, cgroupLocations, cpuUsageUsec, cpuPercent, createResourceSampler } from '../uhf_server/monitor.mjs';
+import { resolveIngressUsers, validateOptions, prepareDirectory, getDisk, inventory, createMonitor, probe, safeName, uhfEnvironment, authorized, cgroupLocations, cpuUsageUsec, cpuPercent, createResourceSampler } from '../uhf_server/monitor.mjs';
 
 const secret = 'test-token-1234567890';
 const valid = { server_password: 'local-test-password', monitor_token: secret };
@@ -223,4 +223,12 @@ test('manual export endpoint uses only a separate token and POST', async t => {
   assert.equal((await request('POST', { 'X-UHF-Export-Token': exportToken })).status, 202);
   assert.equal((await request('POST', { 'X-UHF-Export-Token': exportToken })).status, 409);
   assert.equal((await fetch(url + '/api/status', { headers: { 'X-UHF-Export-Token': exportToken } })).status, 401);
+});
+
+test('auto-login named user list takes precedence, deduplicates and fails closed',()=>{
+  const a='a'.repeat(32), b='b'.repeat(32);
+  assert.deepEqual(resolveIngressUsers(validateOptions({...valid,ingress_auto_login_user_id:a})),[a]);
+  assert.deepEqual(resolveIngressUsers(validateOptions({...valid,ingress_auto_login_user_id:a,ingress_auto_login_users:[{name:'Second account',user_id:b},{name:'Duplicate',user_id:b.toUpperCase()}]})),[b]);
+  assert.deepEqual(resolveIngressUsers(validateOptions({...valid,ingress_auto_login_user_id:a,ingress_auto_login_users:[{name:'Invalid',user_id:'not-an-id'}]})),[]);
+  assert.deepEqual(resolveIngressUsers(validateOptions(valid)),[]);
 });

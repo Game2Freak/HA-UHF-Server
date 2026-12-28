@@ -16,6 +16,14 @@ assert config['ports']['8099/tcp'] is None and config['ports']['8000/tcp'] == 80
 assert config['ingress'] is True and config['ingress_port'] == 8100 and '8100/tcp' not in config['ports']
 assert config['panel_admin'] is True and 'webui' not in config
 assert set(config['schema']) == set(config['options'])
+translations = load('uhf_server/translations/en.yaml')
+assert set(translations['configuration']) == set(config['schema'])
+assert set(translations['network']) == set(config['ports'])
+for key, entry in translations['configuration'].items():
+    assert entry.get('name') and entry.get('description'), key
+assert set(translations['configuration']['ingress_auto_login_users']['fields']) == set(config['schema']['ingress_auto_login_users'][0])
+assert config['stage'] == 'stable'
+
 package = load('home_assistant/packages/uhf_server.yaml')
 dashboard = load('home_assistant/dashboard/uhf-dashboard.yaml')
 view = load('home_assistant/dashboard/uhf-view.yaml')
@@ -143,3 +151,4 @@ for item in repeat['for_each']:
     assert env.from_string(data['alert_message']).render(**context) == item['message']
     assert env.from_string(branches[1]['sequence'][0]['data']['notification_id']).render(**context) == 'uhf_' + item['key']
 print(f'YAML and Jinja validated: {len(entities)} entities; online, empty, low-storage, offline and scan-error states.')
+

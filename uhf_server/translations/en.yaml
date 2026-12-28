@@ -1,0 +1,59 @@
+configuration:
+  server_password:
+    name: UHF server password
+    description: Password protecting recordings, schedules and management when accessing UHF directly or through its iOS app. Keep this set even when automatic Home Assistant sign-in is enabled.
+  allow_unprotected_server:
+    name: Allow UHF without a password
+    description: Allows starting UHF with no server password. Anyone who can reach its API could manage or delete recordings. Leave disabled for normal use.
+  ingress_auto_login:
+    name: Automatic Home Assistant sign-in
+    description: Experimental optional feature. Uses your existing UHF password on the server to sign in named, authorized Home Assistant accounts through Ingress. Direct LAN and VPN access still requires the UHF password. Manual sign-in remains available.
+  ingress_auto_login_users:
+    name: Authorized Home Assistant users
+    description: Add each account permitted to sign in automatically. Find accounts' IDs under Settings > People > Users (enable Advanced Mode if needed). These accounts receive full UHF management access. A nonempty list replaces the legacy single user.
+    fields:
+      name:
+        name: Friendly name
+        description: A label for your reference, such as Mark. It does not grant access.
+      user_id:
+        name: Home Assistant user ID
+        description: The 32-character account ID, not the person's name or login username. Copy it from Home Assistant.
+  ingress_auto_login_user_id:
+    name: Legacy automatic sign-in user ID
+    description: Preserved for upgrades from v0.1.5. Used only if the new user list is empty. Move the old ID into Authorized Home Assistant users and clear this field; clear both to authorize nobody.
+  monitor_token:
+    name: Home Assistant monitoring token
+    description: Your own unique secret (16–128 letters, numbers, dots, underscores, tildes or hyphens). Protects read-only health, storage and recording metrics. Match the uhf_monitor_token secret in Home Assistant. Leave blank to disable detailed monitoring.
+  recordings_directory:
+    name: UHF recordings folder
+    description: Location of the original UHF recordings under /media. The parent must exist and be writable. Do not point it at your Plex export folder.
+  commercial_detection:
+    name: Detect commercials
+    description: Analyzes completed recordings for commercial breaks. Increases CPU usage; leave off if your Raspberry Pi is busy.
+  single_file_recordings:
+    name: UHF native single-file recordings
+    description: UHF merges new completed recordings into one TS file. Does not convert old recordings or create a Plex library file. Uses extra temporary storage.
+  plex_export:
+    name: Automatic Plex conversion
+    description: Automatically copies completed local recordings into a separate Plex-compatible MKV or MP4 file without re-encoding. Original UHF recordings are retained.
+  plex_export_manual_token:
+    name: Manual Plex conversion token
+    description: Optional secret you create yourself, not a Plex account token. Use 32–128 letters, numbers, dots, underscores, tildes or hyphens, different from the UHF password and monitor token. Put the same value in Home Assistant's uhf_plex_export_token secret. Enables the Convert Recordings Now dashboard button even if automatic conversion is off. Leave blank if you do not use the button.
+  plex_export_directory:
+    name: Plex export folder
+    description: Separate writable folder under /media for finished MKV or MP4 files. Default /media/uhf-plex is accessible through the Home Assistant media Samba share if enabled. Plex should scan this folder, not the original UHF folder.
+  plex_export_format:
+    name: Plex file format
+    description: MKV is recommended for broad codec compatibility. MP4 may be better for some players but can fail with unsupported codecs. Neither option re-encodes audio or video.
+  plex_export_existing:
+    name: Convert existing recordings
+    description: When enabled, include older completed recordings. When disabled, only include recordings completed after the first export startup. Applies to automatic and manual conversion.
+  log_level:
+    name: Logging detail
+    description: INFO is recommended for normal use. DEBUG provides additional troubleshooting details and may include private stream information. Avoid sharing unredacted debug logs.
+  scan_interval:
+    name: Scan interval (seconds)
+    description: How often to refresh the recording inventory and run automatic Plex conversion. Default 300 seconds (5 minutes). Longer intervals reduce scanning activity.
+network:
+  8000/tcp: UHF DVR access for iOS, LAN or VPN clients. Keep password protection and do not forward this port publicly.
+  8099/tcp: Optional monitoring and manual conversion API. Usually leave unpublished; Home Assistant accesses it over the internal network.

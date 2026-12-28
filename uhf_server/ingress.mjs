@@ -13,7 +13,8 @@ const API_MODULE = '/lib/api.js';
 const MAX_LOGIN_BYTES = 16384;
 function autoLoginAllowed(headers, config) {
   return !!config && typeof headers['x-remote-user-id'] === 'string' &&
-    /^[a-f0-9]{32}$/i.test(config.userId) && headers['x-remote-user-id'] === config.userId;
+    /^[a-f0-9]{32}$/i.test(headers['x-remote-user-id']) &&
+    Array.isArray(config.userIds) && config.userIds.includes(headers['x-remote-user-id'].toLowerCase());
 }
 function tokenMatches(value, expected) {
   if (typeof value !== 'string') return false;
@@ -209,7 +210,8 @@ function validTarget(url) {return typeof url==='string' && url.startsWith('/') &
 
 export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, autoLogin=null }={}) {
   const nonce = randomBytes(32).toString('hex');
-  let lastAttempt = 0;
+  const lastAttempts = new Map();
+  let recentAttempts = [];
   const server=http.createServer(async(req,res)=>{
     if (!clientAllowed(req,allowedAddress)) return sendError(res,403,'Only the Home Assistant Supervisor may access this listener.');
     const prefix=ingressPrefix(req.headers);
@@ -223,8 +225,10 @@ export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, au
       try {
         const input = await readLoginBody(req);
         if (!tokenMatches(input?.nonce,nonce) || typeof input.device_id !== 'string' || !input.device_id.length || input.device_id.length > 256) return sendError(res,403,'Automatic sign-in not available.');
-        if (Date.now()-lastAttempt < 30000) return sendError(res,429,'Use manual sign-in or try again later.');
-        lastAttempt=Date.now();
+        const now=Date.now(), userId=req.headers['x-remote-user-id'].toLowerCase();
+        recentAttempts=recentAttempts.filter(time=>now-time<60000);
+        if (now-(lastAttempts.get(userId)??0)<30000 || recentAttempts.length>=4) return sendError(res,429,'Use manual sign-in or try again later.');
+        lastAttempts.set(userId,now); recentAttempts.push(now);
         const token=await realLogin(upstreamPort,autoLogin.password,input.device_id);
         res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
         return res.end(JSON.stringify(token));

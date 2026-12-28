@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.6 — clearer configuration and multiple authorized users
+- English display names and help text for every option and network port, including the distinction between the Plex manual conversion token, monitoring token and UHF password.
+- Add or remove named Home Assistant accounts for automatic Ingress login using immutable account IDs. Valid named list takes precedence over the legacy single ID; legacy setting retained for upgrades.
+- Built-in Home Assistant app configuration supports a list editor, not a live user directory dropdown.
+- Release stage changed to stable based on ongoing recording use; automatic sign-in remains opt-in and retains manual fallback.
+
 ## 0.1.5 — experimental Ingress sign-in
 - Optional automatic sign-in through authenticated Home Assistant Ingress, limited to an explicitly configured Home Assistant user ID. Disabled by default.
 - Uses the existing UHF password server-side and UHF's normal password login; password remains required for direct connections.

@@ -5,7 +5,8 @@
 | `server_password` | empty | Required UHF password unless explicitly allowing unprotected mode. |
 | `allow_unprotected_server` | false | Keep false for normal use. |
 | `ingress_auto_login` | false | Experimental automatic UHF login only inside authenticated Ingress. |
-| `ingress_auto_login_user_id` | empty | Exact allowed Home Assistant account ID (32 hex characters), not username; required for automatic login. |
+| `ingress_auto_login_users` | [] | Named list of authorized Home Assistant accounts. Each entry has a friendly name and exact 32-character user ID. |
+| `ingress_auto_login_user_id` | empty | Legacy single-account ID. Used only when the new list is empty. Clear it after migrating to the list. |
 | `monitor_token` | empty | Separate 16–128-character secret for private HA monitoring; blank disables detailed metrics. Allowed: letters, digits, dot, underscore, tilde and hyphen. |
 | `recordings_directory` | `/media/uhf` | Existing parent below `/media`; the last folder is created. |
 | `commercial_detection` | false | Commercial processing after recording; off initially to reduce Pi CPU use. |
@@ -50,8 +51,21 @@ uhf_plex_export_token: YOUR_DISTINCT_MANUAL_TOKEN
 Use the same internal hostname as the existing `uhf_monitor_url` secret. Keep port 8099 unpublished. Add `home_assistant/dashboard/uhf-plex-card.yaml` as a separate manual card, or combine it with your existing UHF dashboard. The optional package uses the existing configured mobile notification action for failure alerts. The UHF password and Ingress authentication are unchanged.
 
 ## Experimental Ingress automatic sign-in (0.1.5)
-Keep `server_password` configured and `allow_unprotected_server` false. Set `ingress_auto_login` true and `ingress_auto_login_user_id` to your own Home Assistant user's ID from Settings > People > Users (enable Advanced Mode in your HA profile if needed). Only this account receives automatic sign-in. Users without a matching identity header still use the normal UHF form. Home Assistant Supervisor must supply the trusted remote-user ID; the app refuses direct requests to the Ingress listener.
+Keep `server_password` configured and `allow_unprotected_server` false. Set `ingress_auto_login` true. In v0.1.6 and newer, add authorized accounts under `ingress_auto_login_users` with a friendly name and an exact Home Assistant account ID from Settings > People > Users (enable Advanced Mode in your HA profile if needed). Only the listed accounts receive automatic sign-in. Users without a matching identity header still use the normal UHF form. Home Assistant Supervisor must supply the trusted remote-user ID; the app refuses direct requests to the Ingress listener.
 
 The wrapper makes a normal UHF login request to the loopback DVR service, with the configured password remaining on the server. It returns the normal UHF session token to the same authorized browser. No stored password is embedded in the client. The existing UHF web modules receive a small optional compatibility hook, so a different upstream UI/API revision may not work. If it fails, manually sign in or disable the option; no restart of the DVR is needed for manual sign-in. The UHF iOS app and ordinary LAN/VPN connections still use their configured password. Use HTTPS for remote HA access as before.
 
-Changing the allowed account or disabling auto-login prevents further automatic sign-ins; existing UHF sessions continue to follow upstream expiry/revocation behavior. The wrapper does not revoke UHF sessions. Rotate the UHF password if an existing session must be revoked.
+Changing the allowed accounts or disabling auto-login prevents further automatic sign-ins; existing UHF sessions continue to follow upstream expiry/revocation behavior. The wrapper does not revoke UHF sessions. Rotate the UHF password if an existing session must be revoked.
+
+## Configuration help and account list (0.1.6)
+The standard Configuration tab now describes every setting. The manual Plex token is a unique random secret you create for the dashboard action, not a credential from Plex. It must match the `uhf_plex_export_token` Home Assistant secret; it is unrelated to `uhf_monitor_token` and the UHF server password. Leave it empty unless using the manual conversion package.
+
+For automatic login, add entries under **Authorized Home Assistant users**. Each entry contains a descriptive name (for your reference) and the 32-character account ID; only the ID is trusted. The new nonempty list replaces the old single ID, not merges with it. Move the old ID into the list and clear the legacy field, especially before removing the last user. Invalid entries disable automatic login until corrected. Manual login is unaffected. Up to 32 distinct account IDs are supported.
+
+To find IDs for accounts linked to person entities, paste this into Home Assistant Developer Tools > Template:
+```jinja
+{% for p in states.person if p.attributes.user_id %}
+{{ p.name }}: {{ p.attributes.user_id }}
+{% endfor %}
+```
+For other accounts use Settings > People > Users. No Home Assistant account password is required. The native app option editor uses an editable list rather than a dynamic user selector. Existing sessions remain valid under UHF's own expiry rules even if an ID is removed; rotate the UHF password if you need to revoke existing UHF sessions.

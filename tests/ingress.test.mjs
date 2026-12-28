@@ -109,7 +109,7 @@ test('opt-in ingress login is limited to the configured trusted user and authent
     res.writeHead(404);res.end();
   });
   const upstreamPort=await start(t,fake);
-  const port=await start(t,createIngress({upstreamPort,allowedAddress:'127.0.0.1',autoLogin:{userId,password:secret}}));
+  const port=await start(t,createIngress({upstreamPort,allowedAddress:'127.0.0.1',autoLogin:{userIds:[userId, 'd'.repeat(32)],password:secret}}));
   const base='http://127.0.0.1:'+port;
   const headers={...ingressHeaders,'X-Remote-User-Id':userId};
   const another={...ingressHeaders,'X-Remote-User-Id':otherId};
@@ -134,6 +134,10 @@ test('opt-in ingress login is limited to the configured trusted user and authent
   assert.deepEqual(seen,{server_password:secret,device_id:'test-device'});
   assert.equal((await attempt(headers)).status,429);
   assert.equal(logins,1);
+  const second={...ingressHeaders,'X-Remote-User-Id':'d'.repeat(32)};
+  assert.match(await(await fetch(base+'/lib/api.js',{headers:second})).text(),/uhfHaSignIn/);
+  assert.equal((await attempt(second)).status,200);
+  assert.equal(logins,2);
   // Direct/manual login is forwarded normally, even for another HA user.
   const manual=await fetch(base+'/auth/password-login',{method:'POST',headers:{...another,'Content-Type':'application/json'},body:JSON.stringify({server_password:secret,device_id:'manual-device'})});
   assert.equal(manual.status,200);
@@ -151,7 +155,7 @@ test('failed upstream sign-in does not disclose password and preserves original 
     res.writeHead(200,{'Content-Type':'application/javascript'});res.end('manual fallback');
   });
   const upstreamPort=await start(t,fake);
-  const config={userId,password:secret};
+  const config={userIds:[userId],password:secret};
   const port=await start(t,createIngress({upstreamPort,allowedAddress:'127.0.0.1',autoLogin:config}));
   const base='http://127.0.0.1:'+port;
   const headers={...ingressHeaders,'X-Remote-User-Id':userId};
