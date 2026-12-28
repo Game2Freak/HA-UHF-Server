@@ -1,0 +1,76 @@
+# Optional package; requires uhf_server.yaml and both secrets.
+template:
+  - binary_sensor:
+      - name: UHF Plex Manual Available
+        unique_id: uhf_addon_plex_manual_available_v1
+        state: "{{ is_state('sensor.uhf_monitor', 'online') and state_attr('sensor.uhf_monitor', 'plex_export_manual_available') == true }}"
+input_boolean:
+  uhf_plex_error_notified:
+    name: UHF Plex error notified
+rest_command:
+  uhf_plex_export_now:
+    url: !secret uhf_plex_export_url
+    method: POST
+    headers:
+      X-UHF-Export-Token: !secret uhf_plex_export_token
+    timeout: 10
+script:
+  uhf_convert_recordings_now:
+    alias: UHF Convert Recordings Now
+    icon: mdi:movie-open-check
+    mode: single
+    sequence:
+      - action: rest_command.uhf_plex_export_now
+        response_variable: result
+      - choose:
+          - conditions: "{{ result.status == 202 }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: uhf_plex_manual
+                  title: Plex export requested
+                  message: The recording scan has started. Check the export status for progress.
+          - conditions: "{{ result.status == 409 }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: uhf_plex_manual
+                  title: Plex export already running
+                  message: No duplicate conversion was started.
+        default:
+          - action: persistent_notification.create
+            data:
+              notification_id: uhf_plex_manual
+              title: Plex export unavailable
+              message: Check the manual token, configuration and add-on logs.
+automation:
+  - id: uhf_plex_export_failure_notice
+    alias: UHF Plex export error
+    triggers:
+      - trigger: template
+        value_template: "{{ state_attr('sensor.uhf_monitor', 'plex_export_status') == 'error' }}"
+        id: failure
+      - trigger: template
+        value_template: "{{ state_attr('sensor.uhf_monitor', 'plex_export_status') == 'idle' }}"
+        id: recovered
+    actions:
+      - choose:
+          - conditions: "{{ trigger.id == 'failure' and is_state('input_boolean.uhf_plex_error_notified', 'off') }}"
+            sequence:
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.uhf_plex_error_notified
+              - action: script.uhf_send_alert
+                data:
+                  alert_id: uhf_plex_export
+                  alert_title: Plex recording export needs attention
+                  alert_message: One or more recordings could not be exported, or export storage is unavailable. Originals are retained; check UHF logs.
+          - conditions: "{{ trigger.id == 'recovered' }}"
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.uhf_plex_error_notified
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: uhf_plex_export
+    mode: single

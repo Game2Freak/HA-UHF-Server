@@ -52,3 +52,19 @@ test('remux synthetic recording; skip unfinished; preserve originals and existin
   }
   assert.equal((await fs.readdir(target)).length, 2);
 });
+
+test('manual export requests are accepted once while a scan is active', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'uhf-manual-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'source'), target = path.join(root, 'target');
+  await fs.mkdir(source); await fs.mkdir(target);
+  const exporter = createPlexExporter({ source, target, automatic: false, manual: true });
+  assert.equal(exporter.snapshot().plex_export_enabled, false);
+  assert.equal(exporter.snapshot().plex_export_manual_available, true);
+  assert.equal(exporter.request(), 'accepted');
+  assert.equal(exporter.request(), 'busy');
+  for (let i = 0; i < 100 && exporter.snapshot().plex_export_status === 'scanning'; i++) await new Promise(r => setTimeout(r, 10));
+  assert.equal(exporter.snapshot().plex_export_status, 'idle');
+  exporter.stop();
+  assert.equal(exporter.request(), 'unavailable');
+});

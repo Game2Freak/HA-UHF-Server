@@ -1,0 +1,31 @@
+type: vertical-stack
+cards:
+  - type: markdown
+    title: Plex recording export
+    content: |-
+      **Automatic export:** {{ 'Enabled' if state_attr('sensor.uhf_monitor','plex_export_enabled') == true else 'Disabled' if state_attr('sensor.uhf_monitor','plex_export_enabled') == false else 'Unknown' }}
+
+      **Status:** {{ state_attr('sensor.uhf_monitor','plex_export_status') or 'Unavailable' }}
+
+      **Converted:** {{ state_attr('sensor.uhf_monitor','plex_export_completed') if state_attr('sensor.uhf_monitor','plex_export_completed') is not none else 'Unknown' }}
+
+      **Awaiting conversion:** {{ state_attr('sensor.uhf_monitor','plex_export_pending') if state_attr('sensor.uhf_monitor','plex_export_pending') is not none else 'Unknown' }}
+
+      **Failed:** {{ state_attr('sensor.uhf_monitor','plex_export_failed') if state_attr('sensor.uhf_monitor','plex_export_failed') is not none else 'Unknown' }}
+
+      **Last export:** {{ state_attr('sensor.uhf_monitor','plex_export_last_file') or 'Not yet reported' }}
+  - type: conditional
+    conditions:
+      - condition: state
+        entity: binary_sensor.uhf_plex_manual_available
+        state: "on"
+    card:
+      type: button
+      entity: script.uhf_convert_recordings_now
+      name: Convert Recordings Now
+      icon: mdi:movie-open-check
+      tap_action:
+        action: perform-action
+        perform_action: script.uhf_convert_recordings_now
+        confirmation:
+          text: Start an export scan for completed recordings?

@@ -205,3 +205,22 @@ test('v1 cpuacct fallback and unavailable counters do not expose host totals', a
   const unavailable = createResourceSampler({ read: async () => { throw new Error('EACCES'); } });
   assert.deepEqual(await unavailable(), { cpu_percent: null, memory_mib: null });
 });
+
+
+test('manual export endpoint uses only a separate token and POST', async t => {
+  const monitorToken = 'monitor-token-123456';
+  const exportToken = 'manual-export-token-123456789012345';
+  let called = 0;
+  const server = createMonitor({ token: monitorToken, exportToken, getSnapshot: () => ({ status: 'online' }), requestExport: () => ++called === 1 ? 'accepted' : 'busy' });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => { server.closeAllConnections(); return new Promise(r => server.close(r)); });
+  const url = 'http://127.0.0.1:' + server.address().port;
+  const request = (method, headers = {}) => fetch(url + '/api/plex/export', { method, headers });
+  assert.equal((await request('GET', { 'X-UHF-Export-Token': exportToken })).status, 405);
+  assert.equal((await request('POST')).status, 401);
+  assert.equal((await request('POST', { 'X-UHF-Export-Token': monitorToken })).status, 401);
+  assert.equal(called, 0);
+  assert.equal((await request('POST', { 'X-UHF-Export-Token': exportToken })).status, 202);
+  assert.equal((await request('POST', { 'X-UHF-Export-Token': exportToken })).status, 409);
+  assert.equal((await fetch(url + '/api/status', { headers: { 'X-UHF-Export-Token': exportToken } })).status, 401);
+});

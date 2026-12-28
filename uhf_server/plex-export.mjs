@@ -54,10 +54,10 @@ export function exportName(name, format) {
   const clean = name.replace(/_/g, ' ').replace(/[^\p{L}\p{N} .()-]/gu, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+|\.+$/g, '').slice(0, 48) || 'Recording';
   return clean + ' [' + hash(name).slice(0, 10) + '].' + format;
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, log = () => {} }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, log = () => {} }) {
   assertSeparate(source, target);
   let active = false, stopped = false, child;
-  const state = { plex_export_enabled: true, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null };
+  const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null };
   const exists = async file => {
     try { await regular(file); return true; }
     catch (e) { if (e.code === 'ENOENT') return false; throw e; }
@@ -124,5 +124,10 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     } catch { state.plex_export_status = 'error'; log('Plex export storage or scan unavailable.'); }
     finally { active = false; }
   }
-  return { scan, snapshot: () => ({ ...state }), stop: () => { stopped = true; child?.kill('SIGTERM'); } };
+  return { scan, request: () => {
+    if (stopped) return 'unavailable';
+    if (active) return 'busy';
+    void scan();
+    return 'accepted';
+  }, snapshot: () => ({ ...state }), stop: () => { stopped = true; child?.kill('SIGTERM'); } };
 }

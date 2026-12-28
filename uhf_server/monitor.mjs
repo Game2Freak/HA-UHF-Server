@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
 
-export const ADDON_VERSION = '0.1.3';
+export const ADDON_VERSION = '0.1.4';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -22,10 +22,10 @@ export function validateOptions(raw) {
     server_password: '', allow_unprotected_server: false, monitor_token: '',
     recordings_directory: '/media/uhf', commercial_detection: false,
     single_file_recordings: false, plex_export: false, plex_export_directory: '/media/uhf-plex',
-    plex_export_format: 'mkv', plex_export_existing: true, log_level: 'INFO', scan_interval: 300,
+    plex_export_format: 'mkv', plex_export_manual_token: '', plex_export_existing: true, log_level: 'INFO', scan_interval: 300,
     ...raw,
   };
-  for (const key of ['server_password', 'monitor_token', 'recordings_directory', 'plex_export_directory', 'plex_export_format', 'log_level']) {
+  for (const key of ['server_password', 'monitor_token', 'recordings_directory', 'plex_export_directory', 'plex_export_format', 'plex_export_manual_token', 'log_level']) {
     if (typeof options[key] !== 'string') throw new Error(`Invalid ${key}`);
   }
   for (const key of ['allow_unprotected_server', 'commercial_detection', 'single_file_recordings', 'plex_export', 'plex_export_existing']) {
@@ -48,7 +48,8 @@ export function validateOptions(raw) {
   if (!path.isAbsolute(options.plex_export_directory) || !target.startsWith('/media/')) throw new Error('plex_export_directory must be below /media');
   options.plex_export_directory = target;
   if (!['mkv', 'mp4'].includes(options.plex_export_format)) throw new Error('Invalid plex_export_format');
-  if (options.plex_export) assertSeparate(dir, target);
+  if (options.plex_export_manual_token && (!/^[A-Za-z0-9._~-]{32,128}$/.test(options.plex_export_manual_token) || options.plex_export_manual_token === options.monitor_token || options.plex_export_manual_token === options.server_password)) throw new Error('Set a distinct 32–128 character Plex manual token.');
+  if (options.plex_export || options.plex_export_manual_token) assertSeparate(dir, target);
   if (!['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'].includes(options.log_level)) throw new Error('Invalid log_level');
   if (!Number.isInteger(options.scan_interval) || options.scan_interval < 60 || options.scan_interval > 3600) throw new Error('scan_interval must be 60–3600 seconds');
   return options;
@@ -210,12 +211,19 @@ export function authorized(token, header) {
   return expected.length === provided.length && timingSafeEqual(expected, provided);
 }
 
-export function createMonitor({ token, getSnapshot }) {
+export function createMonitor({ token, getSnapshot, exportToken = '', requestExport }) {
   const server = http.createServer((req, res) => {
     const send = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
       res.end(JSON.stringify(body));
     };
+    if (req.url === '/api/plex/export') {
+      if (req.method !== 'POST') return send(405, { error: 'Method not allowed' });
+      if (!authorized(exportToken, req.headers['x-uhf-export-token'])) return send(401, { error: 'Unauthorized' });
+      if (!requestExport) return send(503, { status: 'unavailable' });
+      const result = requestExport();
+      return send(result === 'accepted' ? 202 : result === 'busy' ? 409 : 503, { status: result });
+    }
     if (req.method !== 'GET') return send(405, { error: 'Method not allowed' });
     if (req.url === '/health') {
       const online = getSnapshot().status === 'online';
@@ -260,8 +268,8 @@ async function main() {
   await fs.mkdir('/data/uhf', { recursive: true, mode: 0o700 });
   const dbPath = '/data/uhf/db.json';
   let exporter;
-  let exportStatus = options.plex_export ? 'error' : 'disabled';
-  if (options.plex_export) {
+  let exportStatus = (options.plex_export || options.plex_export_manual_token) ? 'error' : 'disabled';
+  if (options.plex_export || options.plex_export_manual_token) {
     try {
       const target = await prepareDirectory(options.plex_export_directory);
       assertSeparate(directory, target);
@@ -269,7 +277,7 @@ async function main() {
       await fs.writeFile(cutoff, String(Date.now()), { flag: 'wx', mode: 0o600 }).catch(e => { if (e.code !== 'EEXIST') throw e; });
       const since = options.plex_export_existing ? 0 : Number(await fs.readFile(cutoff, 'utf8'));
       if (!Number.isFinite(since) || since < 0) throw new Error('Invalid export cutoff');
-      exporter = createPlexExporter({ source: directory, target, format: options.plex_export_format, since, log });
+      exporter = createPlexExporter({ source: directory, target, format: options.plex_export_format, since, automatic: options.plex_export, manual: Boolean(options.plex_export_manual_token), log });
       log('Plex export enabled: ' + target);
     } catch (e) { log('Plex export unavailable: ' + e.message); }
   }
@@ -285,8 +293,8 @@ async function main() {
     uptime_seconds: childAlive && startedAt !== null ? Math.floor(Number(process.hrtime.bigint() - startedAt) / 1e9) : null,
     ...resources, recordings_directory: options.recordings_directory,
     commercial_detection: options.commercial_detection, single_file_recordings: options.single_file_recordings,
-    ...diskData, ...files, ...(exporter?.snapshot() ?? { plex_export_enabled: options.plex_export, plex_export_status: exportStatus }) });
-  const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot });
+    ...diskData, ...files, ...(exporter?.snapshot() ?? { plex_export_enabled: options.plex_export, plex_export_manual_available: false, plex_export_status: exportStatus }) });
+  const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot, exportToken: options.plex_export_manual_token, requestExport: exporter ? () => stopping ? 'unavailable' : exporter.request() : undefined });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(8099, '0.0.0.0', resolve); });
   const ingress = createIngress();
   await new Promise((resolve, reject) => { ingress.once('error', reject); ingress.listen(8100, '0.0.0.0', resolve); });
@@ -319,8 +327,8 @@ async function main() {
     finally { sampling = false; }
   };
   const timers = [setInterval(check, 10000), setInterval(refreshDisk, 30000),
-    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000), setInterval(() => { void exporter?.scan(); }, options.scan_interval * 1000)];
-  void check(); void refreshDisk(); void refreshFiles(); void refreshResources(); void exporter?.scan();
+    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000), setInterval(() => { if (options.plex_export) void exporter?.scan(); }, options.scan_interval * 1000)];
+  void check(); void refreshDisk(); void refreshFiles(); void refreshResources(); if (options.plex_export) void exporter?.scan();
   let stopTimer;
   function cleanup() { exporter?.stop(); timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); ingress.close(); }
   function stop() {

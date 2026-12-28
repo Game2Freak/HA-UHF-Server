@@ -33,6 +33,13 @@ rest:
           - memory_mib
           - disk_status
           - scan_status
+          - plex_export_enabled
+          - plex_export_manual_available
+          - plex_export_status
+          - plex_export_completed
+          - plex_export_pending
+          - plex_export_failed
+          - plex_export_last_file
 
 template:
   - binary_sensor:
@@ -301,3 +308,4 @@ automation:
                     - action: input_boolean.turn_off
                       target:
                         entity_id: "{{ repeat.item.latch }}"
+

@@ -9,13 +9,14 @@
 | `commercial_detection` | false | Commercial processing after recording; off initially to reduce Pi CPU use. |
 | `single_file_recordings` | false | Merge completed recordings into a TS file; needs temporary extra disk space. |
 | `plex_export` | false | Enable automatic finished recording export. |
+| `plex_export_manual_token` | empty | Optional separate 32–128 character secret for manual export; never reuse the monitor or UHF password. |
 | `plex_export_directory` | `/media/uhf-plex` | Separate writable folder below /media; parent must already exist. |
 | `plex_export_format` | mkv | MKV or MP4 (codec compatibility varies). |
 | `plex_export_existing` | true | Include completed older recordings; false uses the first enabled startup timestamp. |
 | `log_level` | INFO | Upstream verbosity. DEBUG may show sensitive stream details, so avoid sharing unredacted debug logs. |
 | `scan_interval` | 300 | Seconds between recording file inventory scans, 60–3600. |
 
-The port 8000 hosts the official DVR API and browser management/player. Keep 8099 disabled in Network: it is ordinarily only needed on the Supervisor internal network. Public health endpoint within the container reports availability only, with no recorded file names. Detailed GET `/api/status` requires header `X-UHF-Monitor-Token` matching the configured token. There are no write/delete or playback endpoints in the monitor.
+The port 8000 hosts the official DVR API and browser management/player. Keep 8099 disabled in Network: it is ordinarily only needed on the Supervisor internal network. Public health endpoint within the container reports availability only, with no recorded file names. Detailed GET `/api/status` requires header `X-UHF-Monitor-Token` matching the configured token. Monitoring credentials are read-only. The optional manual export POST endpoint uses a distinct secret; there are no recording delete or playback endpoints.
 
 The official web UI has schedules, programme names, recordings and playback. Monitoring counts recording folders, not completed or scheduled programmes. The database is persistent under `/data/uhf/db.json`; recordings are persistent under `/media/uhf` by default. Back up while idle. For the supplied HA sensors and native cards, follow the top-level package README.
 
@@ -35,3 +36,13 @@ Enable `plex_export` in Configuration, keep MKV for broad compatibility, save an
 The original `/media/uhf` recordings remain available to UHF. Plex should scan only `/media/uhf-plex`. The Home Assistant Samba share's media share exposes this as `uhf-plex` (enable the media share if necessary); mount it read-only on the Plex machine. Output names use recording folder names plus a stable identifier, not inferred episode metadata. Existing export files are never replaced; deletion of an export permits it to be recreated if the source remains. The export needs extra space for a complete copy. The destination filesystem must support hard links for atomic publication; a local Home Assistant media folder shared via Samba works, but an external network mount may not. After a hard shutdown, incomplete hidden .uhf-export-*.partial files can be removed while the add-on is stopped.
 
 Monitor status includes export enabled/status/completed/pending/failed/last file. The existing dashboard is unchanged. Check the add-on log for export progress and failures.
+
+## Manual conversion (0.1.4)
+Set a unique, random 32–128 character `plex_export_manual_token` (letters, digits, dot, underscore, tilde, hyphen), save and restart. This permits an immediate scan even with automatic export disabled. Existing recording cutoff settings remain respected. Repeated requests during a scan are rejected without creating a duplicate job. Incomplete recordings remain ineligible.
+
+Replace the existing HA package with the updated `home_assistant/packages/uhf_server.yaml` and optionally add `uhf_plex_manual.yaml` beside it. Set these additional secrets **before** restarting Home Assistant:
+```yaml
+uhf_plex_export_url: http://YOUR_INTERNAL_UHF_ADDON_HOST:8099/api/plex/export
+uhf_plex_export_token: YOUR_DISTINCT_MANUAL_TOKEN
+```
+Use the same internal hostname as the existing `uhf_monitor_url` secret. Keep port 8099 unpublished. Add `home_assistant/dashboard/uhf-plex-card.yaml` as a separate manual card, or combine it with your existing UHF dashboard. The optional package uses the existing configured mobile notification action for failure alerts. The UHF password and Ingress authentication are unchanged.

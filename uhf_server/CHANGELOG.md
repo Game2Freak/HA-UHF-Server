@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.4 — manual Plex export
+- Optional manual scan trigger using a separate authorization token; works with automatic export disabled.
+- Existing monitoring credentials remain read-only, and no additional network port is published.
+- Optional Home Assistant package and dashboard card, with export status and failure notification.
+- UHF and Ingress authentication unchanged.
+
 ## 0.1.3 — optional Plex recording export
 - Remux completed local HLS recordings into a separate MKV (default) or MP4 folder using FFmpeg stream copy, without deleting or modifying originals.
 - Optional existing recording export, one job at a time, free-space checks and atomic no-overwrite publication.

@@ -1,8 +1,8 @@
 name: UHF Server
-version: "0.1.3"
+version: "0.1.4"
 slug: uhf_server
 url: https://github.com/Game2Freak/HA-UHF-Server/tree/main/uhf_server
-description: Local UHF DVR server with read-only Home Assistant storage and health monitoring
+description: Local UHF DVR server with Home Assistant storage and health monitoring, optional Plex export
 arch:
   - aarch64
   - amd64
@@ -36,6 +36,7 @@ options:
   commercial_detection: false
   single_file_recordings: false
   plex_export: false
+  plex_export_manual_token: ""
   plex_export_directory: /media/uhf-plex
   plex_export_format: mkv
   plex_export_existing: true
@@ -49,6 +50,7 @@ schema:
   commercial_detection: bool
   single_file_recordings: bool
   plex_export: bool
+  plex_export_manual_token: password
   plex_export_directory: str
   plex_export_format: list(mkv|mp4)
   plex_export_existing: bool
