@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.12 — timestamp recovery and actionable errors
+- On timestamp-related FFmpeg failure, retry at most once with generated presentation timestamps, without re-encoding or dropping packets. Strict validation, fresh temporary output, and original preservation remain enabled.
+- Display the failed recording and diagnostic directly on the progress card; explain missing monitoring attributes and show when timestamp recovery is running.
+
 ## 0.1.11 — conversion progress and diagnostics
 - Uses actual FFmpeg output timestamps and playlist duration to estimate active file progress; unknown duration is reported without a fabricated percentage.
 - Captures bounded error output and exposes safe diagnostic categories and failed recording names without logging arbitrary stderr. Strict conversion validation and original preservation remain unchanged.

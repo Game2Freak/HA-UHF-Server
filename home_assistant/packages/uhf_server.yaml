@@ -49,6 +49,7 @@ rest:
           - plex_export_duration_seconds
           - plex_export_last_error
           - plex_export_last_error_file
+          - plex_export_retrying
 
 template:
   - binary_sensor:

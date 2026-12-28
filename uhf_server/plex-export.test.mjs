@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError } from './plex-export.mjs';
+import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError, retryTimestamps } from './plex-export.mjs';
 
 test('only complete local unencrypted playlists are eligible', async t => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'uhf-'));
@@ -99,7 +99,7 @@ test('progress derives from media timestamps and never signals completion early'
   assert.equal(progressPercent(-100000, 10), 0);
   assert.equal(progressPercent(123, null), null);
   assert.equal(progressPercent(123, 0), null);
-  assert.equal(classifyFFmpegError('Error: Can not write packet with unknown timestamp'), 'Invalid or missing media timestamps');
+  assert.equal(classifyFFmpegError('Error: Can not write packet with unknown timestamp'), 'Invalid or missing media timestamps: missing packet timestamps');
   assert.equal(classifyFFmpegError('No space left on device'), 'Export storage full');
   assert.equal(classifyFFmpegError('https://private.example/secret'), null);
 });
@@ -123,4 +123,25 @@ test('bad recording reports a sanitized diagnostic and no completed output', asy
   assert.deepEqual(await fs.readdir(target), []);
   assert.ok((await fs.stat(path.join(folder,'segment.ts'))).size > 0);
   assert.ok(logs.every(line => !line.includes(root)));
+});
+
+test('timestamp retry is limited to one and does not retry unrelated errors', async () => {
+  const tsError = Object.assign(new Error('remux failed'), { exportReason: 'Invalid or missing media timestamps: missing packet timestamps' });
+  const otherError = Object.assign(new Error('remux failed'), { exportReason: 'Export storage full' });
+  const attempts = [];
+  let cleaned = 0;
+  const result = await retryTimestamps(async generate => {
+    attempts.push(generate);
+    if (!generate) throw tsError;
+    return 'completed';
+  }, async () => { cleaned++; });
+  assert.equal(result, 'completed');
+  assert.deepEqual(attempts, [false, true]);
+  assert.equal(cleaned, 1);
+  attempts.length = 0;
+  await assert.rejects(retryTimestamps(async generate => { attempts.push(generate); throw tsError; }, async () => { cleaned++; }), tsError);
+  assert.deepEqual(attempts, [false, true]);
+  attempts.length = 0;
+  await assert.rejects(retryTimestamps(async generate => { attempts.push(generate); throw otherError; }, async () => { cleaned++; }), otherError);
+  assert.deepEqual(attempts, [false]);
 });

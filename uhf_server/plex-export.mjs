@@ -87,7 +87,9 @@ export function progressPercent(microseconds, duration) {
 export function classifyFFmpegError(message) {
   if (/no space left|disk quota exceeded/i.test(message)) return 'Export storage full';
   if (/permission denied|read-only file system/i.test(message)) return 'Storage permission denied';
-  if (/unknown timestamp|non.monoton|invalid dts|invalid pts|timestamps? (?:are |is )?unset|pts has no value/i.test(message)) return 'Invalid or missing media timestamps';
+  if (/unknown timestamp|timestamps? (?:are |is )?unset|pts has no value/i.test(message)) return 'Invalid or missing media timestamps: missing packet timestamps';
+  if (/non.monoton|invalid dts/i.test(message)) return 'Invalid or missing media timestamps: non-monotonic or invalid DTS';
+  if (/invalid pts/i.test(message)) return 'Invalid or missing media timestamps: invalid PTS';
   if (/codec.*not supported|could not find tag|not compatible with|unsupported codec|not supported in container/i.test(message)) return 'Codec incompatible with export format';
   if (/matches no streams|does not contain any stream|could not find codec parameters/i.test(message)) return 'No usable video stream found';
   if (/invalid data|packet corrupt|corrupt|error parsing|error reading|input\/output error/i.test(message)) return 'Unreadable or damaged recording data';
@@ -95,6 +97,16 @@ export function classifyFFmpegError(message) {
   if (/error (?:writing|muxing)|could not write header|error writing trailer/i.test(message)) return 'FFmpeg could not write the output container';
   if (/invalid argument/i.test(message)) return 'FFmpeg rejected a media or container parameter';
   return null;
+}
+// Allow exactly one stream-copy retry on timestamp failures only. A retry
+// must start with fresh temporary output and still pass all publication checks.
+export async function retryTimestamps(attempt, prepareRetry) {
+  try { return await attempt(false); }
+  catch (error) {
+    if (!error.exportReason?.startsWith('Invalid or missing media timestamps')) throw error;
+    await prepareRetry(error.exportReason);
+    return await attempt(true);
+  }
 }
 function safeFailure(error) {
   if (error.code === 'ENOSPC' || error.code === 'EDQUOT') return 'Export storage full';
@@ -107,7 +119,7 @@ function safeFailure(error) {
 export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, log = () => {} }) {
   assertSeparate(source, target);
   let active = false, stopped = false, inventoryActive = false, child;
-  const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending', plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_last_error: null, plex_export_last_error_file: null };
+  const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending', plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_last_error: null, plex_export_last_error_file: null, plex_export_retrying: false };
   const exists = async file => {
     try { await regular(file); return true; }
     catch (e) { if (e.code === 'ENOENT') return false; throw e; }
@@ -118,9 +130,9 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     state.plex_export_last_error_file = filename;
     log('Plex export deferred/failed: ' + (filename || 'scan') + ' (' + reason + ')');
   }
-  async function remux(input, output, duration) {
+  async function remux(input, output, duration, generateTimestamps = false) {
     const args = ['-nostdin', '-v', 'error', '-xerror', '-n', '-progress', 'pipe:1', '-nostats', '-stats_period', '1', '-protocol_whitelist', 'file',
-      '-allowed_extensions', 'ALL', '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
+      '-allowed_extensions', 'ALL', ...(generateTimestamps ? ['-fflags', '+genpts'] : []), '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
       '-f', format === 'mkv' ? 'matroska' : 'mp4', output];
     await new Promise((resolve, reject) => {
       child = spawn('ffmpeg', args, { stdio: ['ignore','pipe','pipe'] });
@@ -144,7 +156,8 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', chunk => {
         errorBuffer = (errorBuffer + chunk).slice(-8192);
-        reason = classifyFFmpegError(errorBuffer) || reason;
+        const nextReason = classifyFFmpegError(errorBuffer);
+        if (nextReason && (!reason?.startsWith('Invalid or missing media timestamps') || nextReason.startsWith('Invalid or missing media timestamps') || /storage|damaged|unavailable/i.test(nextReason))) reason = nextReason;
       });
       child.once('error', reject);
       child.once('close', (code, signal) => {
@@ -193,7 +206,17 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         try {
           const disk = await fs.statfs(target, { bigint: true });
           if (Number(disk.bavail * disk.bsize) < job.recording.bytes * 1.1 + 128 * 1024 ** 2) throw new Error('Low export storage');
-          await remux(job.recording.playlist, temp, job.recording.duration);
+          await retryTimestamps(
+            generate => remux(job.recording.playlist, temp, job.recording.duration, generate),
+            async reason => {
+              if (stopped) throw new Error('Conversion stopped');
+              await fs.unlink(temp).catch(e => { if (e.code !== 'ENOENT') throw e; });
+              const beforeRetry = await completedPlaylist(job.folder);
+              if (!beforeRetry || beforeRetry.fingerprint !== job.recording.fingerprint) throw new Error('Recording changed during export');
+              Object.assign(state, { plex_export_retrying: true, plex_export_progress_percent: null, plex_export_processed_seconds: null });
+              log('Plex export retry with generated timestamps: ' + job.name + ' (' + reason + ')');
+            });
+
           if (stopped) break;
           await regular(temp);
           const after = await completedPlaylist(job.folder);
@@ -207,11 +230,11 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           await refreshLibrary();
           log('Plex export completed: ' + job.name);
         } catch (e) {
-          if (!stopped) { state.plex_export_failed++; failed(e, job.name); }
+          if (!stopped) { state.plex_export_failed++; if (state.plex_export_retrying) log('Plex export timestamp retry unsuccessful: ' + job.name); failed(e, job.name); }
         } finally {
           await fs.unlink(temp).catch(() => {});
           state.plex_export_pending--;
-          Object.assign(state, { plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null });
+          Object.assign(state, { plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_retrying: false });
         }
       }
       state.plex_export_status = state.plex_export_failed ? 'error' : 'idle';

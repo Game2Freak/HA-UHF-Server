@@ -23,7 +23,11 @@ cards:
       {% set failed_file = state_attr('sensor.uhf_monitor','plex_export_last_error_file') %}
       {% if failed_file %}**Failed recording:** {{ failed_file | e }}{% endif %}
 
-      {% if reason %}**Reason:** {{ reason | e }}{% else %}Check the UHF add-on log for conversion errors.{% endif %}
+      {% if reason %}**Reason:** {{ reason | e }}
+      {% elif 'plex_export_last_error' not in states.sensor.uhf_monitor.attributes %}
+      **Diagnostic unavailable:** Update `/config/packages/uhf_server.yaml` to the latest version, check configuration and restart Home Assistant Core.
+      {% else %}No detailed diagnostic received. Open Settings → Apps → UHF Server → Log for the failure reason.
+      {% endif %}
 
       Original recordings are retained.
       {% endif %}
@@ -43,8 +47,14 @@ cards:
       Monitoring unavailable.
       {% elif status == 'scanning' %}
       Scanning completed recordings…
+      {% elif status == 'converting' and not name %}
+      Conversion running — waiting for details. If this persists, update `uhf_server.yaml` and restart Home Assistant Core.
       {% elif status == 'converting' and name %}
       **{{ name | e }}**
+
+      {% if state_attr('sensor.uhf_monitor','plex_export_retrying') == true %}
+      Retrying with regenerated timestamps…
+      {% endif %}
 
       {% if pct is number %}
       {% set blocks = (pct / 5) | int %}
@@ -57,7 +67,19 @@ cards:
       {% if processed is number %}Media processed: {{ processed }} seconds.{% endif %}
       {% endif %}
       {% elif status == 'error' %}
-      Conversion needs attention. See the error above.
+      {% set reason = state_attr('sensor.uhf_monitor','plex_export_last_error') %}
+      {% set failed_file = state_attr('sensor.uhf_monitor','plex_export_last_error_file') %}
+      **Conversion failed.**
+
+      {% if failed_file %}**Recording:** {{ failed_file | e }}{% endif %}
+
+      {% if reason %}**Reason:** {{ reason | e }}
+      {% elif 'plex_export_last_error' not in states.sensor.uhf_monitor.attributes %}
+      **Diagnostic unavailable:** Install the latest `uhf_server.yaml` monitoring package and restart Home Assistant Core.
+      {% else %}No detailed diagnostic received. Open Settings → Apps → UHF Server → Log.
+      {% endif %}
+
+      Original recording retained.
       {% elif status == 'idle' %}
       No conversion running.
       {% elif status == 'disabled' %}
