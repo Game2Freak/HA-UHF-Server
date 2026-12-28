@@ -2,3 +2,5 @@
 !Dockerfile
 !monitor.mjs
 !ingress.mjs
+
+!plex-export.mjs

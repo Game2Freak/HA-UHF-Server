@@ -1,0 +1,54 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { completedPlaylist, createPlexExporter, exportName, assertSeparate } from './plex-export.mjs';
+
+test('only complete local unencrypted playlists are eligible', async t => {
+  const dir = await fs.mkdtemp(path.join(tmpdir(), 'uhf-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const playlist = path.join(dir, 'index.m3u8');
+  await fs.writeFile(path.join(dir, 'segment.ts'), 'test');
+  await fs.writeFile(playlist, '#EXTM3U\n#EXTINF:2,\nsegment.ts\n');
+  assert.equal(await completedPlaylist(dir), null);
+  await fs.appendFile(playlist, '#EXT-X-ENDLIST\n');
+  assert.equal((await completedPlaylist(dir)).bytes, 4);
+  for (const ref of ['../segment.ts', 'https://example.com/test.ts', '#EXT-X-KEY:METHOD=AES-128,URI="key"\nsegment.ts']) {
+    await fs.writeFile(playlist, '#EXTM3U\n#EXTINF:2,\n' + ref + '\n#EXT-X-ENDLIST\n');
+    await assert.rejects(completedPlaylist(dir));
+  }
+  await fs.symlink('segment.ts', path.join(dir, 'link.ts'));
+  await fs.writeFile(playlist, '#EXTM3U\n#EXTINF:2,\nlink.ts\n#EXT-X-ENDLIST\n');
+  await assert.rejects(completedPlaylist(dir));
+  assert.throws(() => assertSeparate('/media/uhf', '/media/uhf/plex'));
+  assert.notEqual(exportName('A_B', 'mkv'), exportName('A B', 'mkv'));
+});
+
+test('remux synthetic recording; skip unfinished; preserve originals and existing export', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'uhf-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'source'), target = path.join(root, 'target');
+  const folder = path.join(source, 'Test_recording'), pending = path.join(source, 'Recording_now');
+  await fs.mkdir(folder, { recursive: true });
+  await fs.mkdir(pending);
+  await fs.mkdir(target);
+  execFileSync('ffmpeg', ['-v','error','-f','lavfi','-i','color=size=160x120:rate=25','-t','2','-c:v','mpeg2video','-f','hls','-hls_time','1','-hls_list_size','0',path.join(folder,'index.m3u8')]);
+  await fs.writeFile(path.join(pending,'index.m3u8'), '#EXTM3U\n#EXTINF:2,\nsegment.ts\n');
+  const before = await completedPlaylist(folder);
+  for (const format of ['mkv', 'mp4']) {
+    const exporter = createPlexExporter({ source, target, format, log: console.log });
+    await exporter.scan();
+    const final = path.join(target, exportName('Test_recording', format));
+    assert.equal(exporter.snapshot().plex_export_completed, 1);
+    assert.equal(exporter.snapshot().plex_export_failed, 0);
+    assert.ok((await fs.stat(final)).size > 0);
+    execFileSync('ffmpeg', ['-v','error','-i',final,'-f','null','-']);
+    const output = await fs.stat(final);
+    await exporter.scan();
+    assert.equal((await fs.stat(final)).ino, output.ino);
+    assert.equal((await completedPlaylist(folder)).fingerprint, before.fingerprint);
+  }
+  assert.equal((await fs.readdir(target)).length, 2);
+});

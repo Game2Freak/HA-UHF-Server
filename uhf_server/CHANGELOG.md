@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.3 — optional Plex recording export
+- Remux completed local HLS recordings into a separate MKV (default) or MP4 folder using FFmpeg stream copy, without deleting or modifying originals.
+- Optional existing recording export, one job at a time, free-space checks and atomic no-overwrite publication.
+- Existing UHF version, recordings, database, Ingress and network ports unchanged.
+- Tested with synthetic HLS recordings; real UHF playlists and local device builds still require validation.
+
 ## 0.1.2 — monitoring and alerts
 - Added uptime and container CPU/RAM metrics (cgroup v2 and common cgroup v1 layouts).
 - Added latest recording file activity timestamp and distinct storage/scan error states.
@@ -20,3 +26,4 @@
 - Password protection, optional commercial detection, optional single-file recordings.
 - Lightweight authenticated monitoring and watchdog, native HA sensors/dashboard package.
 - Wrapper tests and optional native architecture smoke checks.
+

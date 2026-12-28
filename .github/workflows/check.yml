@@ -20,5 +20,7 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install 'PyYAML==6.0.2' 'Jinja2==3.1.6'
-      - run: node --test tests/*.test.mjs
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: node --test tests/*.test.mjs uhf_server/plex-export.test.mjs
       - run: python tests/validate_yaml.py
+

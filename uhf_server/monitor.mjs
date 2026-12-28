@@ -5,9 +5,10 @@ import os from 'node:os';
 import { timingSafeEqual } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
 
-export const ADDON_VERSION = '0.1.2';
+export const ADDON_VERSION = '0.1.3';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -20,13 +21,14 @@ export function validateOptions(raw) {
   const options = {
     server_password: '', allow_unprotected_server: false, monitor_token: '',
     recordings_directory: '/media/uhf', commercial_detection: false,
-    single_file_recordings: false, log_level: 'INFO', scan_interval: 300,
+    single_file_recordings: false, plex_export: false, plex_export_directory: '/media/uhf-plex',
+    plex_export_format: 'mkv', plex_export_existing: true, log_level: 'INFO', scan_interval: 300,
     ...raw,
   };
-  for (const key of ['server_password', 'monitor_token', 'recordings_directory', 'log_level']) {
+  for (const key of ['server_password', 'monitor_token', 'recordings_directory', 'plex_export_directory', 'plex_export_format', 'log_level']) {
     if (typeof options[key] !== 'string') throw new Error(`Invalid ${key}`);
   }
-  for (const key of ['allow_unprotected_server', 'commercial_detection', 'single_file_recordings']) {
+  for (const key of ['allow_unprotected_server', 'commercial_detection', 'single_file_recordings', 'plex_export', 'plex_export_existing']) {
     if (typeof options[key] !== 'boolean') throw new Error(`Invalid ${key}`);
   }
   if (!options.server_password && !options.allow_unprotected_server) {
@@ -42,6 +44,11 @@ export function validateOptions(raw) {
     throw new Error('recordings_directory must be a folder below /media.');
   }
   options.recordings_directory = dir;
+  const target = path.resolve(options.plex_export_directory);
+  if (!path.isAbsolute(options.plex_export_directory) || !target.startsWith('/media/')) throw new Error('plex_export_directory must be below /media');
+  options.plex_export_directory = target;
+  if (!['mkv', 'mp4'].includes(options.plex_export_format)) throw new Error('Invalid plex_export_format');
+  if (options.plex_export) assertSeparate(dir, target);
   if (!['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'].includes(options.log_level)) throw new Error('Invalid log_level');
   if (!Number.isInteger(options.scan_interval) || options.scan_interval < 60 || options.scan_interval > 3600) throw new Error('scan_interval must be 60–3600 seconds');
   return options;
@@ -252,6 +259,20 @@ async function main() {
   const directory = await prepareDirectory(options.recordings_directory);
   await fs.mkdir('/data/uhf', { recursive: true, mode: 0o700 });
   const dbPath = '/data/uhf/db.json';
+  let exporter;
+  let exportStatus = options.plex_export ? 'error' : 'disabled';
+  if (options.plex_export) {
+    try {
+      const target = await prepareDirectory(options.plex_export_directory);
+      assertSeparate(directory, target);
+      const cutoff = '/data/uhf/plex-export-since';
+      await fs.writeFile(cutoff, String(Date.now()), { flag: 'wx', mode: 0o600 }).catch(e => { if (e.code !== 'EEXIST') throw e; });
+      const since = options.plex_export_existing ? 0 : Number(await fs.readFile(cutoff, 'utf8'));
+      if (!Number.isFinite(since) || since < 0) throw new Error('Invalid export cutoff');
+      exporter = createPlexExporter({ source: directory, target, format: options.plex_export_format, since, log });
+      log('Plex export enabled: ' + target);
+    } catch (e) { log('Plex export unavailable: ' + e.message); }
+  }
   let stopping = false, healthy = false, checked = false, scanning = false, childAlive = false;
   let diskData = {}, diskOk = false, files = {}, scanOk = false;
   let diskStatus = 'pending', scanStatus = 'pending', sampling = false;
@@ -264,7 +285,7 @@ async function main() {
     uptime_seconds: childAlive && startedAt !== null ? Math.floor(Number(process.hrtime.bigint() - startedAt) / 1e9) : null,
     ...resources, recordings_directory: options.recordings_directory,
     commercial_detection: options.commercial_detection, single_file_recordings: options.single_file_recordings,
-    ...diskData, ...files });
+    ...diskData, ...files, ...(exporter?.snapshot() ?? { plex_export_enabled: options.plex_export, plex_export_status: exportStatus }) });
   const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(8099, '0.0.0.0', resolve); });
   const ingress = createIngress();
@@ -298,14 +319,15 @@ async function main() {
     finally { sampling = false; }
   };
   const timers = [setInterval(check, 10000), setInterval(refreshDisk, 30000),
-    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000)];
-  void check(); void refreshDisk(); void refreshFiles(); void refreshResources();
+    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000), setInterval(() => { void exporter?.scan(); }, options.scan_interval * 1000)];
+  void check(); void refreshDisk(); void refreshFiles(); void refreshResources(); void exporter?.scan();
   let stopTimer;
-  function cleanup() { timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); ingress.close(); }
+  function cleanup() { exporter?.stop(); timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); ingress.close(); }
   function stop() {
     if (stopping) return;
     stopping = true; healthy = false;
     log('Stopping UHF Server gracefully.');
+    exporter?.stop();
     child.kill('SIGTERM');
     stopTimer = setTimeout(() => {
       if (child.pid) { try { process.kill(-child.pid, 'SIGKILL'); } catch {} }
@@ -326,3 +348,4 @@ async function main() {
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
   main().catch(e => { log(`Startup failed: ${e.message}`); process.exit(1); });
 }
+
