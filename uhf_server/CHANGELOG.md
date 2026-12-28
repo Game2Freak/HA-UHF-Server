@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.14 — timestamp recovery warning diagnostics
+- Ask FFmpeg to emit each warning individually and include its severity, avoiding compressed repeat messages that cannot safely be classified. Error-level lines remain rejected.
+- Show up to five safe warning summaries when a recovery output is rejected, without exposing arbitrary FFmpeg text, URLs or stream metadata. No Home Assistant package/dashboard changes.
+
 ## 0.1.13 — controlled DTS recovery
 - For non-monotonic DTS failures only, allow FFmpeg to make its documented timestamp adjustments on the single retry. Reject any other warning or failed process; do not re-encode or ignore unrelated media errors.
 - Regression test reproduces the strict conversion failure using synthetic MPEG-TS segments and checks all 100 video packets survive recovery. Timing may be adjusted.

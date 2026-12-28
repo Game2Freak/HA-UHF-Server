@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError, retryTimestamps, isTimestampCorrection } from './plex-export.mjs';
+import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError, retryTimestamps, isTimestampCorrection, summarizeRecoveryWarning } from './plex-export.mjs';
 
 test('only complete local unencrypted playlists are eligible', async t => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'uhf-'));
@@ -206,4 +206,13 @@ test('backward DTS fixture fails strict remux but recovers without dropping vide
   const packets=Number(JSON.parse(execFileSync('ffprobe',['-v','error','-count_packets','-select_streams','v','-show_entries','stream=nb_read_packets','-of','json',final],{encoding:'utf8'})).streams[0].nb_read_packets);
   assert.equal(packets,100);
   assert.equal((await completedPlaylist(folder)).fingerprint,original.fingerprint);
+});
+
+test('level-prefixed warnings are classified, errors are rejected, and diagnostics do not expose private paths', () => {
+  assert.equal(isTimestampCorrection('[hls @ 0x123] [warning] DTS 215600 < 216000 out of order'),true);
+  assert.equal(isTimestampCorrection('[hls @ 0x123] [error] DTS 215600 < 216000 out of order'),false);
+  assert.equal(isTimestampCorrection('[warning] Last message repeated 7 times'),false);
+  assert.equal(summarizeRecoveryWarning('[mpegts @ 0x123] [warning] PES packet size mismatch'), 'PES packet size mismatch');
+  const value = summarizeRecoveryWarning('[warning] Error reading https://example.invalid/private?token=TOPSECRET /media/private.ts');
+  assert.ok(!value.includes('TOPSECRET') && !value.includes('private') && !value.includes('example.invalid'));
 });

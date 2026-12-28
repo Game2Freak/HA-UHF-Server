@@ -101,11 +101,46 @@ export function classifyFFmpegError(message) {
 // Recovery permits only FFmpeg's explicitly reported timestamp adjustments.
 // Reject all other stderr messages, including warnings, instead of silently
 // accepting corrupt packets, lost streams, or output errors.
+function warningMessage(line) {
+  return line.trim().replace(/^\[[^\]\r\n]+ @ 0x[0-9a-f]+\]\s*/i, '');
+}
 export function isTimestampCorrection(line) {
-  const message = line.trim().replace(/^\[[^\]\r\n]+ @ 0x[0-9a-f]+\]\s*/i, '');
+  // Never allow an error-level message, even if its text resembles a warning.
+  const raw = warningMessage(line);
+  if (/^\[(?:error|fatal|panic)\]/i.test(raw)) return false;
+  const message = raw.replace(/^\[warning\]\s*/i, '');
   return /^DTS -?\d+ < -?\d+ out of order$/i.test(message)
     || /^Non-monoton(?:ic|ous) DTS(?: in output stream \d+:\d+)?; previous: -?\d+, current: -?\d+; changing to -?\d+\. This may result in incorrect timestamps in the output file\.$/i.test(message)
     || /^timestamp discontinuity \(stream id=\d+\): -?\d+, new offset=\s*-?\d+$/i.test(message);
+}
+// Summaries deliberately never copy arbitrary FFmpeg text, stream metadata,
+// filenames, URLs, or numeric secrets into the status endpoint. Keep words
+// from a fixed diagnostic vocabulary for unfamiliar warnings.
+export function summarizeRecoveryWarning(line) {
+  const message = warningMessage(line).replace(/^\[(?:warning|error|fatal|panic)\]\s*/i, '');
+  const specific = [
+    [/last message repeated/i, 'Repeated FFmpeg message (not individually classified)'],
+    [/PES packet size mismatch/i, 'PES packet size mismatch'],
+    [/packet corrupt|corrupt packet/i, 'Corrupt media packet'],
+    [/continuity check failed|continuity counter/i, 'Transport stream continuity error'],
+    [/non.monoton|invalid dts/i, 'Unrecognized DTS warning or error format'],
+    [/timestamp discontinuity/i, 'Unrecognized timestamp discontinuity'],
+    [/start time.*not set|estimate_timings_from_pts/i, 'Stream start time missing'],
+    [/duration.*estimating|estimating duration/i, 'Estimated media duration'],
+    [/could not find codec parameters/i, 'Missing codec parameters'],
+    [/invalid data|error reading/i, 'Unreadable recording data'],
+    [/no space left|disk quota exceeded/i, 'Export storage full'],
+    [/permission denied|read.only file system/i, 'Storage permission denied'],
+    [/invalid.*(?:nal|aac|adts)|error parsing/i, 'Invalid media bitstream'],
+    [/missing reference|reference picture missing/i, 'Missing video reference frame'],
+  ];
+  for (const [pattern, description] of specific) if (pattern.test(message)) return description;
+  // Do not inspect URLs, filenames, quoted metadata, or credential-like tokens.
+  const vocabulary = new Set('timestamp timestamps pts dts stream packet packets size invalid missing mismatch discontinuity error warning codec parameters video audio output input duration estimating estimate corrupt corrupted decoding decode data buffer frame frames reference format not supported unsupported muxer muxing demuxer demuxing dropping dropped skip skipped out order non monotonic monotonous previous current changing incorrect bitstream header trailer start time set end could find read write failed unable track channel channels sample rate ratecontrol queue overflow underflow index transfer continuity counter insufficient update segment segments nal adts aac h264 hevc mpegts'.split(' '));
+  const safe = message.replace(/["'][^"']*["']/g,' ').replace(/\S*(?:[:/\\=@?&]|\.[a-z0-9]{2,4}\b)\S*/gi, ' ');
+  const words = safe.toLowerCase().match(/[a-z]+/g) || [];
+  const kept = words.filter(word => vocabulary.has(word)).slice(0,18);
+  return kept.length ? 'Unrecognized FFmpeg warning: ' + kept.join(' ') : 'Unrecognized FFmpeg warning (private text omitted)';
 }
 // Allow exactly one stream-copy retry on timestamp failures only. A retry
 // must start with fresh temporary output and still pass all publication checks.
@@ -141,17 +176,19 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
   }
   async function remux(input, output, duration, generateTimestamps = false, retryReason = null) {
     const allowDtsCorrection = generateTimestamps && retryReason?.includes('non-monotonic or invalid DTS');
-    const args = ['-nostdin', '-v', allowDtsCorrection ? 'warning' : 'error', ...(allowDtsCorrection ? [] : ['-xerror']), '-n', '-progress', 'pipe:1', '-nostats', '-stats_period', '1', '-protocol_whitelist', 'file',
+    const args = ['-nostdin', '-v', allowDtsCorrection ? 'repeat+level+warning' : 'error', ...(allowDtsCorrection ? [] : ['-xerror']), '-n', '-progress', 'pipe:1', '-nostats', '-stats_period', '1', '-protocol_whitelist', 'file',
       '-allowed_extensions', 'ALL', ...(generateTimestamps ? ['-fflags', '+genpts'] : []), '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
       '-f', format === 'mkv' ? 'matroska' : 'mp4', output];
     await new Promise((resolve, reject) => {
       child = spawn('ffmpeg', args, { stdio: ['ignore','pipe','pipe'] });
       let progressBuffer = '', errorBuffer = '', reason = null;
       let warningBuffer = '', rejectedWarning = false, correctionCount = 0;
+      const warningReasons = new Set();
       function checkWarning(line) {
         if (!line.trim()) return;
         if (isTimestampCorrection(line)) { correctionCount++; return; }
         rejectedWarning = true;
+        if (warningReasons.size < 5) warningReasons.add(summarizeRecoveryWarning(line));
       }
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', chunk => {
@@ -176,7 +213,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           const lines = warningBuffer.split(/\r?\n/);
           warningBuffer = lines.pop();
           for (const line of lines) checkWarning(line);
-          if (warningBuffer.length > 8192) { rejectedWarning = true; warningBuffer = ''; }
+          if (warningBuffer.length > 8192) { rejectedWarning = true; if (warningReasons.size < 5) warningReasons.add('Oversized FFmpeg warning'); warningBuffer = ''; }
         }
         errorBuffer = (errorBuffer + chunk).slice(-8192);
         const nextReason = classifyFFmpegError(errorBuffer);
@@ -191,7 +228,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         }
         if (code === 0 && rejectedWarning) {
           const error = new Error('FFmpeg recovery rejected');
-          error.exportReason = 'Timestamp recovery rejected an additional media warning; original retained';
+          error.exportReason = 'Timestamp recovery rejected: ' + Array.from(warningReasons).join('; ') + '; original retained';
           return reject(error);
         }
         const error = new Error('FFmpeg remux failed');
