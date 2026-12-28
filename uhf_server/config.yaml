@@ -1,5 +1,5 @@
 name: UHF Server
-version: "0.1.9"
+version: "0.1.10"
 slug: uhf_server
 url: https://github.com/Game2Freak/HA-UHF-Server/tree/main/uhf_server
 description: Local UHF DVR server with Home Assistant storage and health monitoring, optional Plex export

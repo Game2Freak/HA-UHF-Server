@@ -40,15 +40,20 @@ The original `/media/uhf` recordings remain available to UHF. Plex should scan o
 
 Monitor status includes export enabled/status/completed/pending/failed/last file. From 0.1.9 it also reports the count and 15 most recent finalized files currently in the export directory (both MKV and MP4), including files whose source was deleted. This is an inventory, not a permanent history. Use the updated monitoring package and optional Plex card. Check the add-on log for export progress and failures.
 
-## Manual conversion (0.1.4)
+## Manual conversion and Home Assistant dashboard setup
 Set a unique, random 32–128 character `plex_export_manual_token` (letters, digits, dot, underscore, tilde, hyphen), save and restart. This permits an immediate scan even with automatic export disabled. Existing recording cutoff settings remain respected. Repeated requests during a scan are rejected without creating a duplicate job. Incomplete recordings remain ineligible.
 
-Replace the existing HA package with the updated `home_assistant/packages/uhf_server.yaml` and optionally add `uhf_plex_manual.yaml` beside it. Set these additional secrets **before** restarting Home Assistant:
+**The add-on does not automatically install or update Home Assistant packages, secrets or dashboards.**
+The add-on only has access to its own data and the media share; it does not modify Home Assistant Core configuration. Automatic export works without either package.
+
+For the conversion dashboard, install or replace [uhf_server.yaml](https://github.com/Game2Freak/HA-UHF-Server/blob/main/home_assistant/packages/uhf_server.yaml) in `/config/packages/` (or your configured packages directory). This requires the existing monitoring secrets `uhf_monitor_url` and `uhf_monitor_token`, explained in the [repository README](https://github.com/Game2Freak/HA-UHF-Server#install-the-monitoring-entities).
+
+For the **Convert recordings now** button, also install [uhf_plex_manual.yaml](https://github.com/Game2Freak/HA-UHF-Server/blob/main/home_assistant/packages/uhf_plex_manual.yaml) beside it. Add BOTH of the following lines to your existing `/config/secrets.yaml` **before running Check configuration or restarting Home Assistant** (do not replace existing secrets):
 ```yaml
 uhf_plex_export_url: http://YOUR_INTERNAL_UHF_ADDON_HOST:8099/api/plex/export
 uhf_plex_export_token: YOUR_DISTINCT_MANUAL_TOKEN
 ```
-Use the same internal hostname as the existing `uhf_monitor_url` secret. Keep port 8099 unpublished. Add `home_assistant/dashboard/uhf-plex-card.yaml` as a separate manual card, or combine it with your existing UHF dashboard. The optional package uses the existing configured mobile notification action for failure alerts. The UHF password and Ingress authentication are unchanged.
+Use the same internal hostname as the existing `uhf_monitor_url` secret. Match the token to the Manual Plex conversion token in the app configuration. A missing secret causes a configuration validation error; both names must be defined if the optional manual package is installed. Save and restart the add-on, run Developer Tools → YAML → Check configuration, then restart Home Assistant Core. Allow 30–60 seconds for the monitoring sensor to update. If the button is hidden, check that `sensor.uhf_monitor` is online, `binary_sensor.uhf_plex_manual_available` is on, and `script.uhf_convert_recordings_now` exists. Keep port 8099 unpublished. Add `home_assistant/dashboard/uhf-plex-card.yaml` as a separate manual card, or combine it with your existing UHF dashboard. The optional package uses the existing configured mobile notification action for failure alerts. The UHF password and Ingress authentication are unchanged.
 
 ## Experimental Ingress automatic sign-in (0.1.5)
 Keep `server_password` configured and `allow_unprotected_server` false. Set `ingress_auto_login` true. In v0.1.6 and newer, add authorized accounts under `ingress_auto_login_users` with a friendly name and an exact Home Assistant account ID from Settings > People > Users (enable Advanced Mode in your HA profile if needed). Only the listed accounts receive automatic sign-in. Users without a matching identity header still use the normal UHF form. Home Assistant Supervisor must supply the trusted remote-user ID; the app refuses direct requests to the Ingress listener.

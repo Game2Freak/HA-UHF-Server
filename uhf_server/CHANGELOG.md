@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.10 — clearer Home Assistant package and secrets setup
+- Configuration help now explicitly identifies the manual package files, required secrets, setup order and dashboard prerequisites.
+- Expanded Documentation tab and repository README. No access to Home Assistant configuration added; no conversion or sign-in behavior changed.
+
 ## 0.1.9 — Plex export dashboard inventory
 - Reports the number and 15 most recent finalized export files, even when manual-only export is enabled. Original recordings and ingress login are unchanged.
 - Update the Home Assistant monitoring package to expose the new attributes.

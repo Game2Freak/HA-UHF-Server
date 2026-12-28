@@ -27,6 +27,8 @@ If you prefer a local installation, download the repository ZIP, extract it, and
 
 ## Install the monitoring entities
 
+**Manual setup required:** Installing or updating the add-on does not install Home Assistant packages, secrets or Lovelace cards automatically. The add-on deliberately does not modify Home Assistant Core configuration.
+
 Copy `home_assistant/packages/uhf_server.yaml` to `/config/packages/uhf_server.yaml` (create `packages` if needed). If packages are not already enabled, merge this into your existing `configuration.yaml`; do **not** replace the whole file or duplicate a `homeassistant:` key:
 
 ```yaml
@@ -42,6 +44,19 @@ uhf_monitor_token: 'REPLACE_WITH_YOUR_ACTUAL_MONITOR_TOKEN'
 ```
 
 If you already have `homeassistant: packages:` configured with another folder, put the package in that folder instead. If you use an existing `rest:` or `template:` configuration, packages normally merge the lists; check your configuration before restarting. Under Developer Tools → YAML, run **Check configuration**, then restart **Home Assistant Core**. The monitoring sensor should update within 30 seconds. The recording inventory updates independently at the next configured scan.
+
+### Optional Plex conversion dashboard
+
+Automatic export does not require a Home Assistant package. For conversion monitoring, use the latest `uhf_server.yaml` package above. For the manual conversion button, also copy [uhf_plex_manual.yaml](home_assistant/packages/uhf_plex_manual.yaml) into your packages directory; create a separate random manual token in the add-on's Configuration tab (32–128 permitted characters).
+
+Add both additional secrets to your existing `/config/secrets.yaml` **before checking configuration or restarting Core**:
+
+```yaml
+uhf_plex_export_url: 'http://YOUR_INTERNAL_UHF_ADDON_HOST:8099/api/plex/export'
+uhf_plex_export_token: 'REPLACE_WITH_YOUR_MANUAL_TOKEN'
+```
+
+Use the same hostname as `uhf_monitor_url` and the exact manual token set in the add-on. A missing secret will prevent configuration validation. Save and restart the add-on, check configuration, restart Home Assistant Core and add the [Plex dashboard card](home_assistant/dashboard/uhf-plex-card.yaml). Keep 8099 unpublished. The manual button requires the monitoring package and manual package; it is hidden when manual conversion is unavailable.
 
 Under Developer Tools → States, check `sensor.uhf_monitor` (expected state: `online`) and `binary_sensor.uhf_server_online` (expected: `on`). If Home Assistant assigned a suffix to any entity ID because a similarly named entity already exists, update the references in the package/dashboard to the actual entity IDs. For a new installation, names match out of the box.
 
