@@ -40,6 +40,9 @@ rest:
           - plex_export_pending
           - plex_export_failed
           - plex_export_last_file
+          - plex_export_file_count
+          - plex_export_recent_files
+          - plex_export_inventory_status
 
 template:
   - binary_sensor:

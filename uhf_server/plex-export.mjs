@@ -54,10 +54,29 @@ export function exportName(name, format) {
   const clean = name.replace(/_/g, ' ').replace(/[^\p{L}\p{N} .()-]/gu, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+|\.+$/g, '').slice(0, 48) || 'Recording';
   return clean + ' [' + hash(name).slice(0, 10) + '].' + format;
 }
+// List only finalized files following the export naming convention. This is
+// an inventory of files still present, not a permanent conversion history.
+export async function listExports(target) {
+  if (await fs.realpath(target) !== target) throw new Error('Export path changed');
+  const recent = [];
+  let count = 0, visited = 0;
+  for await (const entry of await fs.opendir(target)) {
+    if (++visited > 20000) throw new Error('Export inventory limit exceeded');
+    if (!entry.isFile() || !/^[\p{L}\p{N} .()-]+ \[[a-f0-9]{10}\]\.(mkv|mp4)$/u.test(entry.name)) continue;
+    let stat;
+    try { stat = await fs.lstat(path.join(target, entry.name)); }
+    catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+    if (!stat.isFile() || !stat.size) continue;
+    count++;
+    recent.push({ name: entry.name, modified: stat.mtime.toISOString(), size_mib: Math.round(stat.size / 1048576 * 10) / 10 });
+  }
+  recent.sort((a, b) => b.modified.localeCompare(a.modified) || a.name.localeCompare(b.name));
+  return { plex_export_file_count: count, plex_export_recent_files: recent.slice(0, 15), plex_export_inventory_status: 'ok' };
+}
 export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, log = () => {} }) {
   assertSeparate(source, target);
-  let active = false, stopped = false, child;
-  const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null };
+  let active = false, stopped = false, inventoryActive = false, child;
+  const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending' };
   const exists = async file => {
     try { await regular(file); return true; }
     catch (e) { if (e.code === 'ENOENT') return false; throw e; }
@@ -71,6 +90,13 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       child.once('error', reject);
       child.once('close', code => code === 0 ? resolve() : reject(new Error('FFmpeg remux failed')));
     }).finally(() => { child = undefined; });
+  }
+  async function refreshLibrary() {
+    if (inventoryActive || stopped) return;
+    inventoryActive = true;
+    try { Object.assign(state, await listExports(target)); }
+    catch { Object.assign(state, { plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'error' }); }
+    finally { inventoryActive = false; }
   }
   async function scan() {
     if (active || stopped) return;
@@ -112,6 +138,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           await fs.link(temp, job.final);
           state.plex_export_completed++;
           state.plex_export_last_file = job.name;
+          await refreshLibrary();
           log('Plex export completed: ' + job.name);
         } catch (e) {
           if (!stopped) { state.plex_export_failed++; log('Plex export deferred/failed: ' + job.name + ' (' + (e.code || e.message) + ')'); }
@@ -122,9 +149,9 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       }
       state.plex_export_status = state.plex_export_failed ? 'error' : 'idle';
     } catch { state.plex_export_status = 'error'; log('Plex export storage or scan unavailable.'); }
-    finally { active = false; }
+    finally { await refreshLibrary(); active = false; }
   }
-  return { scan, request: () => {
+  return { scan, refreshLibrary, request: () => {
     if (stopped) return 'unavailable';
     if (active) return 'busy';
     void scan();

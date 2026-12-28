@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { completedPlaylist, createPlexExporter, exportName, assertSeparate } from './plex-export.mjs';
+import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports } from './plex-export.mjs';
 
 test('only complete local unencrypted playlists are eligible', async t => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'uhf-'));
@@ -67,4 +67,27 @@ test('manual export requests are accepted once while a scan is active', async t 
   assert.equal(exporter.snapshot().plex_export_status, 'idle');
   exporter.stop();
   assert.equal(exporter.request(), 'unavailable');
+});
+
+test('export inventory includes both formats and persists independently of source folders', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'uhf-inventory-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = path.join(root, 'source'), target = path.join(root, 'target');
+  await fs.mkdir(source); await fs.mkdir(target);
+  const older = exportName('Previously removed source', 'mkv'), newer = exportName('New recording', 'mp4');
+  await fs.writeFile(path.join(target, older), 'finished');
+  await fs.utimes(path.join(target, older), new Date('2025-01-01'), new Date('2025-01-01'));
+  await fs.writeFile(path.join(target, newer), 'finished');
+  await fs.writeFile(path.join(target, 'unrelated.mp4'), 'other');
+  await fs.writeFile(path.join(target, '.uhf-export-test.partial'), 'partial');
+  await fs.writeFile(path.join(target, exportName('Empty', 'mkv')), '');
+  await fs.symlink(older, path.join(target, exportName('Link', 'mkv')));
+  const exporter = createPlexExporter({ source, target, automatic: false, manual: true });
+  await exporter.refreshLibrary();
+  assert.equal(exporter.snapshot().plex_export_file_count, 2);
+  assert.deepEqual(exporter.snapshot().plex_export_recent_files.map(x=>x.name), [newer, older]);
+  await exporter.scan();
+  assert.equal(exporter.snapshot().plex_export_file_count, 2);
+  await fs.unlink(path.join(target, older));
+  assert.equal((await listExports(target)).plex_export_file_count, 1);
 });

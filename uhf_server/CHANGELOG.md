@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.9 — Plex export dashboard inventory
+- Reports the number and 15 most recent finalized export files, even when manual-only export is enabled. Original recordings and ingress login are unchanged.
+- Update the Home Assistant monitoring package to expose the new attributes.
+
 ## 0.1.8 — Ingress asset refresh
 - Refreshes the local UHF JavaScript module graph for explicitly authorized automatic-login accounts, to prevent stale cached login modules from skipping the compatibility hook.
 - Existing password checks, direct access, manual sign-in and recording behavior unchanged.

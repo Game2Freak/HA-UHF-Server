@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
 
-export const ADDON_VERSION = '0.1.8';
+export const ADDON_VERSION = '0.1.9';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -342,8 +342,8 @@ async function main() {
     finally { sampling = false; }
   };
   const timers = [setInterval(check, 10000), setInterval(refreshDisk, 30000),
-    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000), setInterval(() => { if (options.plex_export) void exporter?.scan(); }, options.scan_interval * 1000)];
-  void check(); void refreshDisk(); void refreshFiles(); void refreshResources(); if (options.plex_export) void exporter?.scan();
+    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000), setInterval(() => { if (options.plex_export) void exporter?.scan(); else void exporter?.refreshLibrary(); }, options.scan_interval * 1000)];
+  void check(); void refreshDisk(); void refreshFiles(); void refreshResources(); if (options.plex_export) void exporter?.scan(); else void exporter?.refreshLibrary();
   let stopTimer;
   function cleanup() { exporter?.stop(); timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); ingress.close(); }
   function stop() {

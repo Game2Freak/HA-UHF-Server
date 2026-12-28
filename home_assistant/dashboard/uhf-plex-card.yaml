@@ -3,29 +3,65 @@ cards:
   - type: markdown
     title: Plex recording export
     content: |-
-      **Automatic export:** {{ 'Enabled' if state_attr('sensor.uhf_monitor','plex_export_enabled') == true else 'Disabled' if state_attr('sensor.uhf_monitor','plex_export_enabled') == false else 'Unknown' }}
+      {% set status = state_attr('sensor.uhf_monitor', 'plex_export_status') %}
+      {% set auto = state_attr('sensor.uhf_monitor', 'plex_export_enabled') %}
+      {% if not is_state('sensor.uhf_monitor', 'online') %}
+      Monitoring unavailable.
+      {% elif status is none %}
+      Update the UHF monitoring package to display conversion status.
+      {% else %}
+      **Automatic export:** {{ 'Enabled' if auto == true else 'Disabled' }}
 
-      **Status:** {{ state_attr('sensor.uhf_monitor','plex_export_status') or 'Unavailable' }}
+      **Status:** {{ {'idle':'Ready','scanning':'Scanning recordings','converting':'Converting','error':'Needs attention','disabled':'Disabled'}.get(status, status) }}
 
-      **Converted:** {{ state_attr('sensor.uhf_monitor','plex_export_completed') if state_attr('sensor.uhf_monitor','plex_export_completed') is not none else 'Unknown' }}
+      **Files in Plex folder:** {{ state_attr('sensor.uhf_monitor','plex_export_file_count') if state_attr('sensor.uhf_monitor','plex_export_file_count') is not none else 'Not yet reported' }}
 
-      **Awaiting conversion:** {{ state_attr('sensor.uhf_monitor','plex_export_pending') if state_attr('sensor.uhf_monitor','plex_export_pending') is not none else 'Unknown' }}
+      **Queued:** {{ state_attr('sensor.uhf_monitor','plex_export_pending') if state_attr('sensor.uhf_monitor','plex_export_pending') is not none else 'Not yet reported' }} · **Failed:** {{ state_attr('sensor.uhf_monitor','plex_export_failed') if state_attr('sensor.uhf_monitor','plex_export_failed') is not none else 'Not yet reported' }}
 
-      **Failed:** {{ state_attr('sensor.uhf_monitor','plex_export_failed') if state_attr('sensor.uhf_monitor','plex_export_failed') is not none else 'Unknown' }}
-
-      **Last export:** {{ state_attr('sensor.uhf_monitor','plex_export_last_file') or 'Not yet reported' }}
+      {% if status == 'error' %}
+      Check the UHF add-on log for conversion errors. Original recordings are retained.
+      {% endif %}
+      {% endif %}
+      {% if not is_state('binary_sensor.uhf_plex_manual_available','on') or not has_value('script.uhf_convert_recordings_now') %}
+      Manual conversion unavailable — check the manual conversion package and add-on token.
+      {% endif %}
   - type: conditional
     conditions:
       - condition: state
         entity: binary_sensor.uhf_plex_manual_available
         state: "on"
+      - condition: state
+        entity: script.uhf_convert_recordings_now
+        state: "off"
     card:
       type: button
       entity: script.uhf_convert_recordings_now
-      name: Convert Recordings Now
+      name: Convert recordings now
       icon: mdi:movie-open-check
       tap_action:
         action: perform-action
         perform_action: script.uhf_convert_recordings_now
         confirmation:
           text: Start an export scan for completed recordings?
+  - type: markdown
+    title: Converted recordings
+    content: |-
+      {% set files = state_attr('sensor.uhf_monitor','plex_export_recent_files') %}
+      {% set inventory = state_attr('sensor.uhf_monitor','plex_export_inventory_status') %}
+      {% if not is_state('sensor.uhf_monitor','online') %}
+      Monitoring unavailable.
+      {% elif inventory == 'error' %}
+      Export folder unavailable. Check storage and add-on logs.
+      {% elif files is none %}
+      Waiting for export inventory (requires UHF Server 0.1.9 and updated monitoring package).
+      {% elif files | length == 0 %}
+      No converted recordings found in the export folder yet.
+      {% else %}
+      {% for file in files %}
+      **{{ file.name | e }}**
+
+      {{ file.size_mib }} MiB · {{ as_local(as_datetime(file.modified)).strftime('%d %b %Y, %H:%M') }}
+
+      {% endfor %}
+      Showing {{ files | length }} most recent files currently in the export folder.
+      {% endif %}
