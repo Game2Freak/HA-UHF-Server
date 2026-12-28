@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.17 — automatic native UHF downloads
+- TS mode downloads older completed segmented recordings via the native UHF library API, using a separate ordinary password-authenticated loopback session. New native index.ts files remain direct copies.
+- Validate packet framing, transfer size, unique recording path and unchanged source before atomic publication; report safe stage-specific errors and byte progress.
+- No FFmpeg conversion in TS mode. No dashboard or HA package changes.
+
 ## 0.1.16 — native UHF TS export
 - New TS output mode copies a completed UHF native index.ts directly with byte-based progress. No FFmpeg remux or timestamp changes.
 - Confirm the playlist references only index.ts and, if byte ranges are present, covers the entire file; validate MPEG-TS framing, unchanged source and matching copy size before atomic publication.

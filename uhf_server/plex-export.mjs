@@ -1,5 +1,5 @@
 import { promises as fs, constants as fsConstants, createWriteStream } from 'node:fs';
-import { Transform } from 'node:stream';
+import { Transform, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -183,7 +183,7 @@ function safeFailure(error) {
   const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export','Native TS file is incomplete or not MPEG-TS','Native TS copy size mismatch'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch }) {
   assertSeparate(source, target);
   if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
   const reviewDir = target + '-review';
@@ -287,6 +287,93 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       if (copied !== stat.size || (await regular(temp)).size !== stat.size) throw new Error('Native TS copy size mismatch');
     } finally { copyAbort = undefined; await file.close(); }
   }
+  // Use a separate ordinary UHF session on loopback. No browser/Ingress tokens,
+  // credentials or URLs are included in exporter diagnostics.
+  async function downloadNativeTs(recording, temp) {
+    const base = 'http://127.0.0.1:8000';
+    let token, received = 0, idle;
+    copyAbort = new AbortController();
+    const fail = reason => Object.assign(new Error('Native download failed'), {exportReason: reason});
+    const call = async (route, opts = {}, authenticated = true, timeout = true) => {
+      const signal = timeout ? AbortSignal.any([copyAbort.signal, AbortSignal.timeout(30000)]) : copyAbort.signal;
+      let response;
+      try {
+        response = await nativeFetch(base + route, {
+          ...opts, redirect: 'error', signal,
+          headers: {Accept:'application/json', ...(authenticated ? {Authorization:'Bearer ' + token} : {}), ...opts.headers}
+        });
+      } catch { throw fail('UHF native download: server unavailable or request interrupted'); }
+      if (!response.ok) {
+        await response.body?.cancel().catch(()=>{});
+        throw fail('UHF native download: ' + (route.startsWith('/auth/') ? 'sign-in' : route === '/dvr/recordings' ? 'recording list' : 'download') + ' HTTP ' + response.status);
+      }
+      return response;
+    };
+    const json = async response => {
+      try { return await response.json(); }
+      catch { throw fail('UHF native download: unexpected API response'); }
+    };
+    try {
+      const login = await json(await call('/auth/password-login', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({server_password:nativePassword || null,device_id:'ha-plex-' + randomUUID()})},false));
+      if (typeof login?.id_token !== 'string' || !login.id_token) throw fail('UHF native download: sign-in returned no session');
+      token = login.id_token;
+      const data = await json(await call('/dvr/recordings'));
+      const entries = Array.isArray(data) ? data : data?.recordings;
+      if (!Array.isArray(entries)) throw fail('UHF native download: unrecognized recording list');
+      const matches = entries.filter(r => typeof r?.file_path === 'string' && path.resolve(source,r.file_path) === recording.playlist);
+      if (matches.length !== 1) throw fail('UHF native download: no unique library entry matches the recording path (' + matches.length + ' matches)');
+      const id = matches[0].id;
+      if (!['string','number'].includes(typeof id) || !String(id) || ['.','..'].includes(String(id))) throw fail('UHF native download: library entry has no valid recording ID');
+      const route = '/dvr/recordings/' + encodeURIComponent(String(id)) + '/download';
+      // The native web client documents a query-token download URL. Prefer the
+      // ordinary Authorization header to keep the token out of access logs.
+      const resetIdle = () => { clearTimeout(idle); idle=setTimeout(()=>copyAbort?.abort(),60000); };
+      resetIdle();
+      let response;
+      try { response = await call(route,{headers:{Accept:'*/*'}},true,false); }
+      catch (error) {
+        if (!/HTTP (401|403|422)$/.test(error.exportReason || '')) throw error;
+        response = await call(route+'?token='+encodeURIComponent(token),{headers:{Accept:'*/*'}},true,false);
+      }
+      const type = (response.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      const length = response.headers.get('content-length');
+      const expected = length === null ? null : Number(length);
+      if (response.status !== 200 || !response.body || /^(text\/|application\/(json|problem\+json|xml))/.test(type) || (expected !== null && (!Number.isSafeInteger(expected) || expected < 564))) {
+        await response.body?.cancel().catch(()=>{});
+        throw fail('UHF native download: unexpected media response');
+      }
+      const total = expected ?? recording.bytes;
+      let remainder=Buffer.alloc(0), packets=0;
+      const progress = new Transform({transform(chunk,encoding,callback) {
+        resetIdle();
+        received += chunk.length;
+        const bytes=Buffer.concat([remainder,chunk]);
+        let offset=0;
+        for (;offset+188<=bytes.length;offset+=188) {
+          if (bytes[offset]!==0x47) return callback(fail('UHF native download: invalid MPEG-TS packet framing'));
+          packets++;
+        }
+        remainder=Buffer.from(bytes.subarray(offset));
+        state.plex_export_progress_percent=Math.min(99,Math.floor(received/total*100));
+        callback(null,chunk);
+      }});
+      resetIdle();
+      try { await pipeline(Readable.fromWeb(response.body),progress,createWriteStream(temp,{flags:'wx',mode:0o600}),{signal:copyAbort.signal}); }
+      catch(error) {
+        if (error.name==='AbortError') throw fail('UHF native download: stalled or interrupted');
+        if (error.exportReason || error.code==='ENOSPC' || error.code==='EACCES') throw error;
+        throw fail('UHF native download: transfer interrupted after '+received+' bytes');
+      } finally { clearTimeout(idle); }
+      if (remainder.length || packets<3 || received!==total || (await regular(temp)).size!==received) throw fail('UHF native download: incomplete media ('+received+' of '+total+' expected bytes)');
+      log('Plex export UHF native download validated: '+received+' bytes, '+packets+' TS packets');
+    } finally {
+      clearTimeout(idle);
+      if (token) {
+        try { const response=await nativeFetch(base+'/auth/logout',{method:'POST',headers:{Authorization:'Bearer '+token},redirect:'error',signal:AbortSignal.timeout(5000)}); await response.body?.cancel(); } catch {}
+      }
+      copyAbort=undefined;
+    }
+  }
   async function refreshLibrary() {
     if (inventoryActive || stopped) return;
     inventoryActive = true;
@@ -326,14 +413,14 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           if (await exists(final)) { state.plex_export_completed++; continue; }
           const recording = await completedPlaylist(folder);
           if (!recording || recording.modified < since) continue;
-          if (format === 'ts' && !recording.nativeTs) {
+          if (format === 'ts' && !recording.nativeTs && nativePassword === null) {
             state.plex_export_failed++;
             const error = new Error('Native TS unavailable');
             error.exportReason = 'No completed native index.ts for this recording; use the UHF Library single-file download for older recordings';
             failed(error,name);
             continue;
           }
-          if (recoveryPolicy !== 'strict' && !manualRequest) {
+          if (format !== 'ts' && recoveryPolicy !== 'strict' && !manualRequest) {
             let existingReview = false;
             try {
               if (await fs.realpath(reviewDir) === reviewDir) existingReview = await exists(path.join(reviewDir,name));
@@ -360,8 +447,13 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           if (Number(disk.bavail * disk.bsize) < job.recording.bytes * 1.1 + 128 * 1024 ** 2) throw new Error('Low export storage');
           let acceptedWarnings = null;
           if (format === 'ts') {
-            log('Plex export copying native UHF TS: ' + job.name);
-            await copyNativeTs(job.recording,temp);
+            if (job.recording.nativeTs) {
+              log('Plex export copying native UHF TS: ' + job.name);
+              await copyNativeTs(job.recording,temp);
+            } else {
+              log('Plex export requesting UHF native download: ' + job.name);
+              await downloadNativeTs(job.recording,temp);
+            }
           } else try { await retryTimestamps(
             (generate, reason) => remux(job.recording.playlist, temp, job.recording.duration, generate, reason),
             async reason => {

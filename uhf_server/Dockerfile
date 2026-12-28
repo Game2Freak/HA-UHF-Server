@@ -9,7 +9,7 @@ COPY monitor.mjs ingress.mjs plex-export.mjs /opt/uhf-ha/
 LABEL io.hass.name="UHF Server" \
       io.hass.description="UHF DVR with monitoring and optional Plex export" \
       io.hass.type="addon" \
-      io.hass.version="0.1.16"
+      io.hass.version="0.1.17"
 EXPOSE 8000 8099 8100
 ENTRYPOINT ["/usr/local/bin/uhf-ha-node", "/opt/uhf-ha/monitor.mjs"]
 CMD []

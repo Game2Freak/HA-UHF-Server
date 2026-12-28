@@ -290,3 +290,52 @@ test('native UHF single-file TS export copies exact bytes, never calls FFmpeg, a
   await fs.writeFile(playlist,'#EXTM3U\n#EXTINF:1,\n#EXT-X-BYTERANGE:188@0\nindex.ts\n#EXT-X-ENDLIST\n');
   assert.equal((await completedPlaylist(folder)).nativeTs,null);
 });
+
+test('native API exports older segments with ordinary authentication, checks completeness and preserves sources', async t => {
+  const root=await fs.mkdtemp(path.join(tmpdir(),'uhf-native-api-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'), target=path.join(root,'target'), folder=path.join(source,'Old_recording');
+  await fs.mkdir(folder,{recursive:true}); await fs.mkdir(target);
+  const playlist=path.join(folder,'index.m3u8');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=25','-t','3','-c:v','mpeg2video','-g','25','-hls_time','1','-hls_list_size','0','-f','hls',playlist]);
+  const original=await completedPlaylist(folder);
+  const names=(await fs.readFile(playlist,'utf8')).split(/\r?\n/).filter(x=>x.endsWith('.ts'));
+  const bytes=Buffer.concat(await Promise.all(names.map(x=>fs.readFile(path.join(folder,x)))));
+  const final=path.join(target,exportName('Old_recording','ts'));
+  let damaged=true, ambiguous=false, logout=0, log=[], useQuery=false;
+  const nativeFetch=async (url,opts)=>{
+    const u=new URL(url);
+    assert.equal(u.origin,'http://127.0.0.1:8000');
+    assert.equal(opts.redirect,'error');
+    if(u.pathname==='/auth/password-login'){
+      assert.equal(JSON.parse(opts.body).server_password,'test-local-password');
+      return Response.json({id_token:'test-session'});
+    }
+    assert.equal(opts.headers.Authorization,'Bearer test-session');
+    if(u.pathname==='/auth/logout'){logout++;return Response.json({});}
+    if(u.pathname==='/dvr/recordings')return Response.json({recordings:[{id:'recording-id',file_path:playlist},...(ambiguous?[{id:'other',file_path:playlist}]:[])]});
+    assert.equal(u.pathname,'/dvr/recordings/recording-id/download');
+    if(useQuery&&!u.searchParams.has('token'))return new Response(null,{status:401});
+    if(useQuery)assert.equal(u.searchParams.get('token'),'test-session');
+    return new Response(damaged?bytes.subarray(0,bytes.length-188):bytes,{headers:{'content-type':'video/mp2t','content-length':String(bytes.length)}});
+  };
+  const exporter=createPlexExporter({source,target,format:'ts',nativePassword:'test-local-password',nativeFetch,log:x=>log.push(x),spawnProcess:()=>{throw new Error('No FFmpeg');}});
+  await exporter.scan();
+  assert.match(exporter.snapshot().plex_export_last_error,/incomplete media/);
+  assert.deepEqual(await fs.readdir(target),[]);
+  damaged=false;ambiguous=true;
+  await exporter.scan();
+  assert.match(exporter.snapshot().plex_export_last_error,/no unique library entry/);
+  assert.deepEqual(await fs.readdir(target),[]);
+  ambiguous=false;useQuery=true;
+  await exporter.scan();
+  assert.equal(exporter.snapshot().plex_export_completed,1,log.join('\n'));
+  assert.equal(exporter.snapshot().plex_export_failed,0);
+  assert.deepEqual(await fs.readFile(final),bytes);
+  execFileSync('ffmpeg',['-v','error','-i',final,'-f','null','-']);
+  assert.equal((await completedPlaylist(folder)).fingerprint,original.fingerprint);
+  assert.equal(logout,3);
+  assert.ok(!log.join(' ').includes('test-session')&&!log.join(' ').includes('test-local-password'));
+  await exporter.scan();
+  assert.equal(logout,3);
+});
