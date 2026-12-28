@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.5 — experimental Ingress sign-in
+- Optional automatic sign-in through authenticated Home Assistant Ingress, limited to an explicitly configured Home Assistant user ID. Disabled by default.
+- Uses the existing UHF password server-side and UHF's normal password login; password remains required for direct connections.
+- Manual login remains available on missing identity, incompatible upstream UI, failed authentication or disabled feature.
+- Tested against a synthetic upstream; live UHF 2.3.0 compatibility is not yet confirmed.
+
 ## 0.1.4 — manual Plex export
 - Optional manual scan trigger using a separate authorization token; works with automatic export disabled.
 - Existing monitoring credentials remain read-only, and no additional network port is published.

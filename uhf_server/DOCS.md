@@ -4,6 +4,8 @@
 | --- | --- | --- |
 | `server_password` | empty | Required UHF password unless explicitly allowing unprotected mode. |
 | `allow_unprotected_server` | false | Keep false for normal use. |
+| `ingress_auto_login` | false | Experimental automatic UHF login only inside authenticated Ingress. |
+| `ingress_auto_login_user_id` | empty | Exact allowed Home Assistant account ID (32 hex characters), not username; required for automatic login. |
 | `monitor_token` | empty | Separate 16–128-character secret for private HA monitoring; blank disables detailed metrics. Allowed: letters, digits, dot, underscore, tilde and hyphen. |
 | `recordings_directory` | `/media/uhf` | Existing parent below `/media`; the last folder is created. |
 | `commercial_detection` | false | Commercial processing after recording; off initially to reduce Pi CPU use. |
@@ -46,3 +48,10 @@ uhf_plex_export_url: http://YOUR_INTERNAL_UHF_ADDON_HOST:8099/api/plex/export
 uhf_plex_export_token: YOUR_DISTINCT_MANUAL_TOKEN
 ```
 Use the same internal hostname as the existing `uhf_monitor_url` secret. Keep port 8099 unpublished. Add `home_assistant/dashboard/uhf-plex-card.yaml` as a separate manual card, or combine it with your existing UHF dashboard. The optional package uses the existing configured mobile notification action for failure alerts. The UHF password and Ingress authentication are unchanged.
+
+## Experimental Ingress automatic sign-in (0.1.5)
+Keep `server_password` configured and `allow_unprotected_server` false. Set `ingress_auto_login` true and `ingress_auto_login_user_id` to your own Home Assistant user's ID from Settings > People > Users (enable Advanced Mode in your HA profile if needed). Only this account receives automatic sign-in. Users without a matching identity header still use the normal UHF form. Home Assistant Supervisor must supply the trusted remote-user ID; the app refuses direct requests to the Ingress listener.
+
+The wrapper makes a normal UHF login request to the loopback DVR service, with the configured password remaining on the server. It returns the normal UHF session token to the same authorized browser. No stored password is embedded in the client. The existing UHF web modules receive a small optional compatibility hook, so a different upstream UI/API revision may not work. If it fails, manually sign in or disable the option; no restart of the DVR is needed for manual sign-in. The UHF iOS app and ordinary LAN/VPN connections still use their configured password. Use HTTPS for remote HA access as before.
+
+Changing the allowed account or disabling auto-login prevents further automatic sign-ins; existing UHF sessions continue to follow upstream expiry/revocation behavior. The wrapper does not revoke UHF sessions. Rotate the UHF password if an existing session must be revoked.

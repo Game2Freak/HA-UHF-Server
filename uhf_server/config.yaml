@@ -1,5 +1,5 @@
 name: UHF Server
-version: "0.1.4"
+version: "0.1.5"
 slug: uhf_server
 url: https://github.com/Game2Freak/HA-UHF-Server/tree/main/uhf_server
 description: Local UHF DVR server with Home Assistant storage and health monitoring, optional Plex export
@@ -31,6 +31,8 @@ map:
 options:
   server_password: ""
   allow_unprotected_server: false
+  ingress_auto_login: false
+  ingress_auto_login_user_id: ""
   monitor_token: ""
   recordings_directory: /media/uhf
   commercial_detection: false
@@ -45,6 +47,8 @@ options:
 schema:
   server_password: password
   allow_unprotected_server: bool
+  ingress_auto_login: bool
+  ingress_auto_login_user_id: str
   monitor_token: password
   recordings_directory: str
   commercial_detection: bool

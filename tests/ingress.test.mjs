@@ -87,3 +87,80 @@ test('browser shim parses as JavaScript and rebases fetch and XHR, not external 
   await context.window.fetch('https://ha.example'+prefix+'/library');assert.equal(requested,'https://ha.example'+prefix+'/library');
   new XHR().open('GET','/api/recordings');assert.equal(opened.url,prefix+'/api/recordings');
 });
+
+
+test('opt-in ingress login is limited to the configured trusted user and authenticates normally', async t => {
+  const userId = 'a'.repeat(32), otherId = 'b'.repeat(32);
+  const secret = 'synthetic-test-password';
+  let logins = 0, seen;
+  const api = 'export async function signInWithPassword(p) { write(TOKEN_KEY, token.id_token); }';
+  const login = 'import { signInWithPassword } from "../lib/api.js"; export async function renderLogin(){ if (methods.password_required) { return manualForm(); } }';
+  const fake = http.createServer(async (req,res) => {
+    if(req.url==='/lib/api.js' || req.url==='/views/login.js') {
+      res.writeHead(200,{'Content-Type':'application/javascript'});
+      return res.end(req.url==='/lib/api.js'?api:login);
+    }
+    if(req.url==='/auth/password-login') {
+      const chunks=[];for await (const chunk of req) chunks.push(chunk);
+      seen=JSON.parse(Buffer.concat(chunks));logins++;
+      res.writeHead(seen.server_password===secret?200:401,{'Content-Type':'application/json'});
+      return res.end(JSON.stringify(seen.server_password===secret?{id_token:'synthetic-session'}:{error:'invalid'}));
+    }
+    res.writeHead(404);res.end();
+  });
+  const upstreamPort=await start(t,fake);
+  const port=await start(t,createIngress({upstreamPort,allowedAddress:'127.0.0.1',autoLogin:{userId,password:secret}}));
+  const base='http://127.0.0.1:'+port;
+  const headers={...ingressHeaders,'X-Remote-User-Id':userId};
+  const another={...ingressHeaders,'X-Remote-User-Id':otherId};
+  const script=await fetch(base+'/lib/api.js',{headers});
+  assert.equal(script.headers.get('cache-control'),'no-store');
+  const patched=await script.text();
+  assert.match(patched,/uhfHaSignIn/);
+  assert.ok(!patched.includes(secret));
+  const nonce=patched.match(/nonce:"([a-f0-9]{64})"/)[1];
+  assert.equal(await (await fetch(base+'/lib/api.js',{headers:another})).text(),api);
+  assert.equal(await (await fetch(base+'/lib/api.js',{headers:ingressHeaders})).text(),api);
+  assert.match(await (await fetch(base+'/views/login.js',{headers})).text(),/uhfHaSignIn/);
+  assert.equal(await (await fetch(base+'/views/login.js',{headers:another})).text(),login);
+  const attempt=(h, n=nonce)=>fetch(base+'/__uhf_ha_login',{method:'POST',headers:{...h,'Content-Type':'application/json'},body:JSON.stringify({device_id:'test-device',nonce:n})});
+  assert.equal((await attempt(another)).status,403);
+  assert.equal((await attempt(ingressHeaders)).status,403);
+  assert.equal((await attempt(headers,'incorrect')).status,403);
+  assert.equal(logins,0);
+  const result=await attempt(headers);
+  assert.equal(result.status,200);
+  assert.deepEqual(await result.json(),{id_token:'synthetic-session'});
+  assert.deepEqual(seen,{server_password:secret,device_id:'test-device'});
+  assert.equal((await attempt(headers)).status,429);
+  assert.equal(logins,1);
+  // Direct/manual login is forwarded normally, even for another HA user.
+  const manual=await fetch(base+'/auth/password-login',{method:'POST',headers:{...another,'Content-Type':'application/json'},body:JSON.stringify({server_password:secret,device_id:'manual-device'})});
+  assert.equal(manual.status,200);
+  assert.equal(seen.device_id,'manual-device');
+  const disabled=await start(t,createIngress({upstreamPort,allowedAddress:'127.0.0.1'}));
+  assert.equal((await fetch('http://127.0.0.1:'+disabled+'/__uhf_ha_login',{method:'POST',headers})).status,403);
+});
+
+test('failed upstream sign-in does not disclose password and preserves original manual form', async t => {
+  const userId='c'.repeat(32), secret='synthetic-private-secret';
+  const api='export async function signInWithPassword(p) { write(TOKEN_KEY, token.id_token); }';
+  const fake=http.createServer((req,res)=>{
+    if(req.url==='/lib/api.js') {res.writeHead(200,{'Content-Type':'application/javascript'});return res.end(api);}
+    if(req.url==='/auth/password-login'){req.resume();res.writeHead(401,{'Content-Type':'application/json'});return res.end(JSON.stringify({error:secret}));}
+    res.writeHead(200,{'Content-Type':'application/javascript'});res.end('manual fallback');
+  });
+  const upstreamPort=await start(t,fake);
+  const config={userId,password:secret};
+  const port=await start(t,createIngress({upstreamPort,allowedAddress:'127.0.0.1',autoLogin:config}));
+  const base='http://127.0.0.1:'+port;
+  const headers={...ingressHeaders,'X-Remote-User-Id':userId};
+  const source=await(await fetch(base+'/lib/api.js',{headers})).text();
+  const nonce=source.match(/nonce:"([a-f0-9]{64})"/)[1];
+  const result=await fetch(base+'/__uhf_ha_login',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({nonce,device_id:'test'})});
+  assert.equal(result.status,503);
+  assert.ok(!(await result.text()).includes(secret));
+  assert.equal(await(await fetch(base+'/views/login.js',{headers})).text(),'manual fallback');
+  const production=await start(t,createIngress({upstreamPort,autoLogin:config}));
+  assert.equal((await fetch('http://127.0.0.1:'+production+'/__uhf_ha_login',{method:'POST',headers})).status,403);
+});
