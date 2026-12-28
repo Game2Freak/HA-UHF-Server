@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
 
-export const ADDON_VERSION = '0.1.6';
+export const ADDON_VERSION = '0.1.7';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -310,7 +310,8 @@ async function main() {
   const autoLogin = options.ingress_auto_login && options.server_password && allowedUsers.length
     ? { userIds: allowedUsers, password: options.server_password } : null;
   if (options.ingress_auto_login && !autoLogin) log('Ingress auto-login unavailable: configure valid Home Assistant account IDs and keep the UHF password set. Manual sign-in remains available.');
-  const ingress = createIngress({ autoLogin });
+  if (autoLogin) log('Ingress auto-login enabled for ' + allowedUsers.length + ' configured account(s).');
+  const ingress = createIngress({ autoLogin, log });
   await new Promise((resolve, reject) => { ingress.once('error', reject); ingress.listen(8100, '0.0.0.0', resolve); });
   log('Home Assistant Ingress listening on private port 8100.');
   log(`UHF ${UHF_VERSION}; recordings: ${options.recordings_directory}; monitoring: ${os.hostname()}:8099`);

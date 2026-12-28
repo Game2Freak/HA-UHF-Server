@@ -69,3 +69,6 @@ To find IDs for accounts linked to person entities, paste this into Home Assista
 {% endfor %}
 ```
 For other accounts use Settings > People > Users. No Home Assistant account password is required. The native app option editor uses an editable list rather than a dynamic user selector. Existing sessions remain valid under UHF's own expiry rules even if an ID is removed; rotate the UHF password if you need to revoke existing UHF sessions.
+
+## Automatic sign-in troubleshooting (0.1.7)
+If automatic sign-in does not work, confirm the installed app version, the automatic sign-in setting and authorized Home Assistant user list, then open the native app from the sidebar and inspect the app Log tab. Messages starting with "Ingress auto-login" identify whether the Supervisor supplied an identity, the identity matched the account list, the compatible login and API modules were found, and whether the upstream sign-in succeeded. The log messages contain no account IDs, passwords, request bodies or session tokens. If either check fails, manual sign-in remains available. Refresh the page after an update; allow at least 30 seconds between repeated automatic sign-in attempts.

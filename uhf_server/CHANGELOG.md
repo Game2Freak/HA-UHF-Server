@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.7 — Ingress sign-in diagnostics
+- Adds rate-limited, redacted messages for account matching, upstream compatibility hooks and the normal password-login result.
+- No changes to access permissions, stored credentials, recording behavior or manual sign-in fallback.
+
 ## 0.1.6 — clearer configuration and multiple authorized users
 - English display names and help text for every option and network port, including the distinction between the Plex manual conversion token, monitoring token and UHF password.
 - Add or remove named Home Assistant accounts for automatic Ingress login using immutable account IDs. Valid named list takes precedence over the legacy single ID; legacy setting retained for upgrades.

@@ -156,7 +156,8 @@ test('failed upstream sign-in does not disclose password and preserves original 
   });
   const upstreamPort=await start(t,fake);
   const config={userIds:[userId],password:secret};
-  const port=await start(t,createIngress({upstreamPort,allowedAddress:'127.0.0.1',autoLogin:config}));
+  const messages=[];
+  const port=await start(t,createIngress({upstreamPort,allowedAddress:'127.0.0.1',autoLogin:config,log:m=>messages.push(m)}));
   const base='http://127.0.0.1:'+port;
   const headers={...ingressHeaders,'X-Remote-User-Id':userId};
   const source=await(await fetch(base+'/lib/api.js',{headers})).text();
@@ -164,6 +165,11 @@ test('failed upstream sign-in does not disclose password and preserves original 
   const result=await fetch(base+'/__uhf_ha_login',{method:'POST',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({nonce,device_id:'test'})});
   assert.equal(result.status,503);
   assert.ok(!(await result.text()).includes(secret));
+  assert.ok(messages.some(m=>m.includes('identity matched')));
+  assert.ok(messages.some(m=>m.includes('API module compatibility hook attached')));
+  assert.ok(messages.some(m=>m.includes('HTTP 401')));
+  assert.ok(messages.some(m=>m.includes('keeping manual login')));
+  assert.ok(messages.every(m=>!m.includes(secret)&&!m.includes(userId)&&!m.includes(nonce)));
   assert.equal(await(await fetch(base+'/views/login.js',{headers})).text(),'manual fallback');
   const production=await start(t,createIngress({upstreamPort,autoLogin:config}));
   assert.equal((await fetch('http://127.0.0.1:'+production+'/__uhf_ha_login',{method:'POST',headers})).status,403);

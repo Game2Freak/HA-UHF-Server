@@ -48,19 +48,19 @@ async function readLoginBody(stream) {
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
-async function realLogin(port, password, deviceId) {
+async function realLogin(port, password, deviceId, note) {
   const body = JSON.stringify({server_password:password, device_id:deviceId});
   return new Promise((resolve, reject) => {
     const upstream = http.request({hostname:'127.0.0.1', port, path:'/auth/password-login', method:'POST',
       headers:{'Content-Type':'application/json','Accept':'application/json','Content-Length':Buffer.byteLength(body)}}, async res => {
       try {
-        if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) { res.resume(); throw new Error('Sign-in unavailable'); }
+        if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) { note('UHF password login returned HTTP ' + (res.statusCode || 0)); res.resume(); throw new Error('Sign-in unavailable'); }
         const token = await readLoginBody(res);
-        if (typeof token?.id_token !== 'string' || !token.id_token || token.id_token === password) throw new Error('Missing session');
+        if (typeof token?.id_token !== 'string' || !token.id_token || token.id_token === password) { note('UHF login response did not contain a usable session'); throw new Error('Missing session'); }
         resolve({id_token:token.id_token});
       } catch (err) { reject(err); }
     });
-    upstream.setTimeout(4000,()=>upstream.destroy(new Error('Sign-in timeout')));
+    upstream.setTimeout(4000,()=>{ note('UHF password login timed out'); upstream.destroy(new Error('Sign-in timeout')); });
     upstream.on('error',reject);upstream.end(body);
   });
 }
@@ -208,7 +208,22 @@ function sendError(res, status, text) {
 }
 function validTarget(url) {return typeof url==='string' && url.startsWith('/') && !url.startsWith('//') && !url.includes('\\');}
 
-export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, autoLogin=null }={}) {
+export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, autoLogin=null, log=()=>{} }={}) {
+  const seenDiagnostics=new Map();
+  // Fixed messages only: never log headers, URLs, account IDs, request bodies,
+  // credentials, session tokens, upstream responses, or raw errors.
+  const note = message => {
+    if (!autoLogin) return;
+    const now=Date.now();
+    if (now-(seenDiagnostics.get(message)??0)<30000) return;
+    seenDiagnostics.set(message,now);
+    log('Ingress auto-login: ' + message);
+  };
+  const identityNote = (req,allowed) => {
+    if (!req.headers['x-remote-user-id']) note('Supervisor user identity missing; keeping manual login');
+    else if (!allowed) note('Supervisor user identity not in authorized account list; keeping manual login');
+    else note('Supervisor user identity matched an authorized account');
+  };
   const nonce = randomBytes(32).toString('hex');
   const lastAttempts = new Map();
   let recentAttempts = [];
@@ -220,19 +235,22 @@ export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, au
     const modulePath = req.url.split('?')[0];
     const isAutoUser = autoLoginAllowed(req.headers,autoLogin) && !!autoLogin?.password;
     if (modulePath===AUTO_LOGIN_PATH) {
+      identityNote(req,isAutoUser);
       if (!isAutoUser) return sendError(res,403,'Automatic sign-in not available.');
-      if (req.method!=='POST' || req.url!==AUTO_LOGIN_PATH || !/^application\/json(?:;|$)/i.test(String(req.headers['content-type']||''))) return sendError(res,405,'Method not allowed.');
+      note('automatic sign-in request received');
+      if (req.method!=='POST' || req.url!==AUTO_LOGIN_PATH || !/^application\/json(?:;|$)/i.test(String(req.headers['content-type']||''))) { note('automatic sign-in request method or content type unsupported'); return sendError(res,405,'Method not allowed.'); }
       try {
         const input = await readLoginBody(req);
-        if (!tokenMatches(input?.nonce,nonce) || typeof input.device_id !== 'string' || !input.device_id.length || input.device_id.length > 256) return sendError(res,403,'Automatic sign-in not available.');
+        if (!tokenMatches(input?.nonce,nonce) || typeof input.device_id !== 'string' || !input.device_id.length || input.device_id.length > 256) { note('automatic sign-in request validation failed; keeping manual login'); return sendError(res,403,'Automatic sign-in not available.'); }
         const now=Date.now(), userId=req.headers['x-remote-user-id'].toLowerCase();
         recentAttempts=recentAttempts.filter(time=>now-time<60000);
-        if (now-(lastAttempts.get(userId)??0)<30000 || recentAttempts.length>=4) return sendError(res,429,'Use manual sign-in or try again later.');
+        if (now-(lastAttempts.get(userId)??0)<30000 || recentAttempts.length>=4) { note('automatic sign-in rate limited'); return sendError(res,429,'Use manual sign-in or try again later.'); }
         lastAttempts.set(userId,now); recentAttempts.push(now);
-        const token=await realLogin(upstreamPort,autoLogin.password,input.device_id);
+        const token=await realLogin(upstreamPort,autoLogin.password,input.device_id,note);
+        note('UHF accepted normal sign-in');
         res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
         return res.end(JSON.stringify(token));
-      } catch { return sendError(res,503,'Automatic sign-in unavailable. Use manual sign-in.'); }
+      } catch { note('automatic sign-in failed; keeping manual login'); return sendError(res,503,'Automatic sign-in unavailable. Use manual sign-in.'); }
     }
     if (modulePath===SHIM_PATH) {
       if (req.method!=='GET') return sendError(res,405,'Method not allowed.');
@@ -240,6 +258,10 @@ export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, au
       return res.end(browserShim(prefix));
     }
     const authModule = modulePath===LOGIN_MODULE || modulePath===API_MODULE;
+    if (authModule) {
+      identityNote(req,isAutoUser);
+      note(modulePath===LOGIN_MODULE?'login module requested':'API module requested');
+    }
     const forwardHeaders = requestHeaders(req,upstreamPort,prefix);
     if (authModule) { delete forwardHeaders['if-none-match']; delete forwardHeaders['if-modified-since']; }
     const proxy=http.request({hostname:'127.0.0.1',port:upstreamPort,method:req.method,path:req.url,headers:forwardHeaders}, upstream=>{
@@ -251,6 +273,7 @@ export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, au
         !(headers['content-disposition']||'').toString().startsWith('attachment') &&
         (rewriteAuth || type.includes('text/html') || type.includes('text/css') || /(?:mpegurl|m3u8)/.test(type));
       if (!rewrite) {
+        if (isAutoUser && authModule) note('authentication module response not eligible for compatibility hook');
         res.writeHead(upstream.statusCode||502,headers);
         upstream.pipe(res);
         upstream.on('error',()=>res.destroy());
@@ -266,8 +289,14 @@ export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, au
       upstream.on('end',()=>{
         if (res.writableEnded || res.destroyed) return;
         let body=Buffer.concat(chunks).toString('utf8');
-        if (rewriteAuth) body=addOptionalLogin(body,modulePath,nonce);
+        if (rewriteAuth) {
+          const original=body;
+          body=addOptionalLogin(body,modulePath,nonce);
+          if (modulePath===LOGIN_MODULE) note(body===original?'login module compatibility check failed':'login module compatibility hook attached');
+          else note(body===original?'API module compatibility check failed':'API module compatibility hook attached');
+        }
         else if (type.includes('text/html')) {
+          identityNote(req,isAutoUser);
           if (!body.trim()) return sendError(res,502,'UHF returned an empty web page. Check the UHF Server add-on logs.');
           body=rewriteHtml(body,prefix);
         } else if(type.includes('text/css')) body=rewriteCss(body,prefix);
