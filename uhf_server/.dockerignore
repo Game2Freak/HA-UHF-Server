@@ -6,3 +6,7 @@
 !plex-export.mjs
 
 !recording-management.mjs
+
+!metadata.mjs
+!vendor/
+!vendor/**

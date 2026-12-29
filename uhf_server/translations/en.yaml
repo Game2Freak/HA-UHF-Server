@@ -81,6 +81,24 @@ configuration:
       uncertain error-level output go to the review folder instead, and failed FFmpeg processes are never published.
       Best-effort files may have timing, playback or audio synchronisation problems: inspect important recordings.
       Original recordings are retained in all modes. Keep Plex pointed only at the export folder, not its parent or review folder.
+  plex_metadata_enabled:
+    name: Programme metadata · Episode naming
+    description: When enabled, use a confirmed season and episode number for new Plex exports. Existing files keep their names. Unmatched programmes retain the current date-based filename. No video re-encoding.
+  plex_metadata_epg_url:
+    name: Programme metadata · XMLTV guide URL
+    description: >-
+      Optional full XMLTV URL supplied by your authorized TV provider, including any required query credentials.
+      For example https://PROVIDER/xmltv.php?username=USERNAME&password=PASSWORD.
+      Use HTTPS if available. This field is masked; do not share it in logs or screenshots.
+      The guide is fetched only when new exports need names, at most hourly following a successful fetch.
+      Leave blank if you have no guide. Stream URLs and passwords are not sent to TVmaze.
+  plex_metadata_tvmaze:
+    name: Programme metadata · TVmaze lookup
+    description: >-
+      Allow free TVmaze lookups when an episode subtitle is available but an episode number is not.
+      Only the programme title is sent to the public TVmaze search API; episode titles are compared locally.
+      Ambiguous names, repeats without an episode subtitle and unknown episodes use the original filename.
+      Only active when episode naming is enabled.
   monitor_token:
     name: Monitoring · Home Assistant monitoring token
     description: >-

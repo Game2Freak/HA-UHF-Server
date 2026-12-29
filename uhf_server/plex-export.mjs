@@ -223,7 +223,7 @@ function safeFailure(error) {
   const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export','Native TS file is incomplete or not MPEG-TS','Native TS copy size mismatch'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto", mp4MkvRecovery = false, suppressionPath = null }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto", mp4MkvRecovery = false, suppressionPath = null, namingDirectory = null, metadataResolver = null }) {
   assertSeparate(source, target);
   if (!['auto','ffmpeg','mkvtoolnix'].includes(mkvEngine)) throw new Error('Invalid MKV engine');
   if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
@@ -508,6 +508,47 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     await fs.link(temp,name).catch(async e => { if (e.code !== 'EEXIST') throw e; await regular(name); });
     return name;
   }
+  // Persist only a confirmed episode stem before publishing anything, so
+  // restarts, changed guide data, format switches and deletion all use it.
+  const stemFile = key => path.join(namingDirectory,hash(key)+'.json');
+  function validStem(key,value) {
+    return typeof value==='string' && Buffer.byteLength(value)<=230 &&
+      /^[\p{L}\p{N} .()-]+ - S\d{2,3}E\d{2,4} \[[a-f0-9]{10}\]$/u.test(value) &&
+      value.endsWith(' ['+hash(key).slice(0,10)+']');
+  }
+  async function savedStem(key) {
+    if(!namingDirectory)return null;
+    try {
+      const f=stemFile(key),stat=await regular(f);
+      if(stat.size>1024)throw Error('Invalid metadata filename record');
+      const stem=JSON.parse(await fs.readFile(f,'utf8'));
+      if(!validStem(key,stem))throw Error('Invalid metadata filename record');
+      return stem;
+    }catch(e){if(e.code==='ENOENT')return null;throw e;}
+  }
+  async function saveStem(key,match) {
+    if(!namingDirectory||!match||typeof match.title!=='string'||!Number.isInteger(match.season)||match.season<0||match.season>999||!Number.isInteger(match.number)||match.number<1||match.number>9999)return null;
+    const title=Array.from(match.title.normalize('NFKC').replace(/[^\p{L}\p{N} .()-]/gu,' ').replace(/\s+/g,' ').trim().replace(/^\.+|\.+$/g,'')).slice(0,42).join('').trim();
+    if(!title)return null;
+    const stem=title+' - S'+String(match.season).padStart(2,'0')+'E'+String(match.number).padStart(2,'0')+' ['+hash(key).slice(0,10)+']';
+    if(!validStem(key,stem))return null;
+    const file=stemFile(key),tmp=file+'.'+randomUUID()+'.partial';
+    try {
+      await fs.writeFile(tmp,JSON.stringify(stem),{flag:'wx',mode:0o600});
+      await fs.rename(tmp,file);
+      return stem;
+    } finally {await fs.unlink(tmp).catch(()=>{});}
+  }
+  async function hasLegacyCopy(key) {
+    for(const fmt of ['ts','mkv','mp4']){
+      const legacy=exportName(key,fmt);
+      if(await exists(path.join(target,legacy)))return true;
+      try {
+        if(await fs.realpath(reviewDir)===reviewDir&&await exists(path.join(reviewDir,legacy)))return true;
+      }catch(e){if(e.code!=='ENOENT')throw e;}
+    }
+    return false;
+  }
   async function readSuppressions() {
     if (!suppressionPath) return new Set();
     try {
@@ -541,8 +582,8 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         const original=await completedPlaylist(folder);
         if(!original)continue;
         const key=path.basename(folder),exports=[];
-        for(const fmt of ['ts','mkv','mp4']){
-          const name=exportName(key,fmt);
+        const stem=await savedStem(key);
+        for(const fmt of ['ts','mkv','mp4'])for(const name of new Set([exportName(key,fmt),...(stem?[stem+'.'+fmt]:[])])){
           try{
             const stat=await regular(path.join(target,name));
             exports.push({name,format:fmt,size_mib:Math.round(stat.size/1048576*10)/10});
@@ -599,6 +640,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       if (await fs.realpath(source) !== source || await fs.realpath(target) !== target) throw new Error('Storage path changed');
       const jobs = [];
       const suppressed = await readSuppressions();
+      const lookupMetadata=metadataResolver?.();
       let visited = 0;
       for await (const entry of await fs.opendir(source)) {
         if (stopped) return;
@@ -606,10 +648,21 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         if (!entry.isDirectory() || entry.name.startsWith('.') || suppressed.has(entry.name)) continue;
         const folder = path.join(source, entry.name);
         try {
-          const name = exportName(entry.name, format), final = path.join(target, name);
-          if (await exists(final)) { state.plex_export_completed++; continue; }
+          const legacyName=exportName(entry.name,format);
+          let stem=await savedStem(entry.name);
+          let name=stem?stem+'.'+format:legacyName, final=path.join(target,name);
+          if(await exists(final)||(name!==legacyName&&await exists(path.join(target,legacyName)))){state.plex_export_completed++;continue;}
           const recording = await completedPlaylist(folder);
           if (!recording || recording.modified < since) continue;
+          if(!stem&&lookupMetadata&&namingDirectory&&!await hasLegacyCopy(entry.name)){
+            try {
+              const match=await lookupMetadata(folder);
+              if(stopped)return;
+              stem=await saveStem(entry.name,match);
+              if(stem){name=stem+'.'+format;final=path.join(target,name);log('Confirmed programme metadata ('+match.source+'): '+name);}
+            }catch{log('Episode naming unavailable; using the existing recording filename.');}
+            if(await exists(final)){state.plex_export_completed++;continue;}
+          }
           if (!recording.nativeTs && nativePassword === null) {
             state.plex_export_failed++;
             const error = new Error('Native TS unavailable');
@@ -617,7 +670,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
             failed(error,name);
             continue;
           }
-          const fallbackName = exportName(entry.name,'ts'), fallbackFinal = path.join(target,fallbackName);
+          const fallbackName = stem?stem+'.ts':exportName(entry.name,'ts'), fallbackFinal = path.join(target,fallbackName);
           if (format !== 'ts' && tsFallback && !manualRequest && fallbackAttempts.get(name)?.fingerprint === recording.fingerprint && await exists(fallbackFinal)) {
             state.plex_export_failed++;
             failed({exportReason:fallbackAttempts.get(name).reason},name);

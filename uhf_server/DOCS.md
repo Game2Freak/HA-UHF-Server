@@ -110,7 +110,7 @@ Auto tries MKVToolNix first, then FFmpeg. Both use the same validated native TS 
 The Configuration tab groups existing settings through category-prefixed labels:
 **Access** (password and automatic Home Assistant sign-in), **Recording** (storage
 and recording preferences), **Plex export** (basic export settings),
-**Conversion advanced** (remux engines, recovery and diagnostics), and
+**Conversion advanced** (remux engines, recovery and diagnostics), **Programme metadata** (optional guide and episode naming), and
 **Monitoring** (Home Assistant sensors, logs and scan interval). Existing
 configuration keys are unchanged. Home Assistant renders these as a flat list,
 not separate collapsible sections.
@@ -137,3 +137,58 @@ direct-child UHF HLS recordings can be managed. Review files, renamed files,
 orphaned exports and externally deleted files are not managed; no originals
 are removed directly from the filesystem. Wait for active conversion to
 finish before deleting. Plex may need a library refresh to reflect deletions.
+
+
+## Programme metadata (optional)
+
+Enable **Programme metadata · Episode naming** to use confirmed series and
+episode numbers for new exports. It is disabled by default. No HA package,
+Plex account token, API key, or re-encoding is required.
+
+1. In the add-on Configuration, enter your authorized provider's full XMLTV
+   URL in **Programme metadata · XMLTV guide URL**. For example
+   `https://PROVIDER/xmltv.php?username=USERNAME&password=PASSWORD`.
+   Prefer HTTPS if available; HTTP exposes credentials to the network between
+   the add-on and provider. Enter the real URL only in your local masked field.
+   The add-on does not extract credentials from UHF recording stream URLs.
+2. Keep **Programme metadata · TVmaze lookup** enabled if you want optional
+   public TVmaze metadata. Disable it to avoid TVmaze requests entirely.
+3. Save and restart the add-on.
+
+The add-on reads the local UHF recording list through normal password
+authentication and matches the programme title, channel and scheduled
+broadcast interval against the XMLTV guide. Recording padding is tolerated.
+It requires an unambiguous match and a timezone-qualified recording timestamp.
+XMLTV zero-based `xmltv_ns` and explicit `onscreen` season/episode numbers
+are supported. Multipart and conflicting episode entries are not guessed.
+TVmaze can fill a missing episode number when an exact, distinctive episode
+subtitle is available and exactly one series and episode match. The recording
+date alone is not treated as an original air date, because UK channels often
+broadcast repeats. TVmaze data attribution: [TVmaze](https://www.tvmaze.com/)
+([API](https://www.tvmaze.com/api), CC BY-SA).
+
+Example (illustrative episode number):
+
+- Matched: `Gold Rush - S11E06 [32cd6416c2].mkv`
+- Unmatched: `Gold Rush 2026.12.26 [32cd6416c2].mkv`
+
+The S/E marker is intentionally outside brackets for Plex matching. Files stay
+in the existing export directory; Plex recommends series and season folders
+for optimal TV library matching, but this release does not reorganize your
+library. Previously exported files and originals are not renamed. Confirmed
+names are remembered across restarts and format changes even if metadata is
+later disabled, and recording management recognizes both naming styles.
+
+The guide is streamed, with a 64 MiB decompressed size limit and 30-second
+download deadline. It uses UTF-8 XMLTV (HTTP transport compression is fine),
+a bounded in-memory cache of relevant programme matches, and normally fetches
+at most once an hour when a new export requires metadata. A failed guide fetch
+backs off for 15 minutes. If a recording wasn't included in the cached guide,
+the guide is unavailable/too large, the channel is ambiguous or the UHF API
+doesn't provide sufficient fields, the current name is used. TVmaze requests
+are bounded and cached; only show names are searched externally, never the
+UHF password, EPG URL, channel credentials or recording stream URLs.
+Existing successful conversion and fallback behaviour is preserved.
+
+XML parsing uses sax-js 1.6.1, vendored under its Blue Oak Model License;
+see vendor/sax-LICENSE.md.

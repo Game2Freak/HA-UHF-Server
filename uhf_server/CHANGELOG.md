@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.24 — optional programme metadata
+- Grouped, opt-in XMLTV guide and TVmaze options for confident episode naming of new Plex exports, with the existing date-based filename as fallback.
+- Match programme title, unique channel and broadcast interval; support zero-based XMLTV season/episode numbers and explicit SxxExx. TVmaze searches exact series and episode title only, not assumed first-air dates.
+- Persist confirmed filenames before export, preserve previous exports, and include named files in inventory, format changes and recording management. Existing remux/validation behaviour is unchanged.
+- Bounded streaming guide parsing, no background metadata polling, no provider credentials in metadata logs or TVmaze requests.
+
 ## 0.1.23 — clearer settings and recording management
 - Category-prefixed configuration labels and reordered options retain all existing settings keys and values.
 - Signed-in Ingress users can manage recognized Plex exports and completed UHF originals with explicit confirmation. Deleted export copies are not automatically recreated unless re-export is enabled for that recording.
