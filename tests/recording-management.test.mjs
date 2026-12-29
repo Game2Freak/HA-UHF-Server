@@ -1,0 +1,63 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createPlexExporter, exportName } from '../uhf_server/plex-export.mjs';
+import { createRecordingManagement, MANAGEMENT_PATH } from '../uhf_server/recording-management.mjs';
+import { createIngress } from '../uhf_server/ingress.mjs';
+
+test('management requires UHF authentication and explicit confirmation, retains originals and persists suppression', async t=>{
+  const root=await fs.mkdtemp(path.join(tmpdir(),'uhf-management-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'),target=path.join(root,'target'),folder=path.join(source,'Test_movie');
+  await fs.mkdir(folder,{recursive:true});await fs.mkdir(target);
+  const playlist=path.join(folder,'index.m3u8');
+  await fs.writeFile(playlist,'#EXTM3U\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST\n');
+  await fs.writeFile(path.join(folder,'segment.ts'),'test');
+  const files=['ts','mkv','mp4'].map(f=>exportName('Test_movie',f));
+  for(const name of files)await fs.writeFile(path.join(target,name),'test-export');
+  await fs.writeFile(path.join(target,'unrelated.mp4'),'keep');
+  const opts={source,target,format:'ts',suppressionPath:path.join(root,'suppressed.json')};
+  const exporter=createPlexExporter(opts);
+  const row={id:'recording-id',title:'Test movie',channel_name:'Channel',file_path:playlist,stream_url:'http://private.example/secret'};
+  let deleted=false;
+  const nativeFetch=async(url,opts)=>{
+    if(opts.headers.Authorization!=='Bearer good-token') return new Response(null,{status:401});
+    if(opts.method==='DELETE'){
+      assert.equal(url,'http://127.0.0.1:8000/dvr/recordings/recording-id');
+      deleted=true;return new Response(null,{status:204});
+    }
+    assert.equal(url,'http://127.0.0.1:8000/dvr/recordings');
+    return Response.json(deleted?[]:[row,{...row,id:'invalid',file_path:'/outside/index.m3u8'}]);
+  };
+  const server=createIngress({allowedAddress:'127.0.0.1',recordingManagement:createRecordingManagement({exporter,nativeFetch})});
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>{server.closeAllConnections();server.close()});
+  const url='http://127.0.0.1:'+server.address().port+MANAGEMENT_PATH;
+  const headers={'x-forwarded-prefix':'/api/hassio_ingress/testtoken',authorization:'Bearer good-token','content-type':'application/json'};
+  const request=async(body,override={})=>fetch(url+'/api',{headers:{...headers,...override},method:body?'POST':'GET',body:body?JSON.stringify(body):undefined});
+  assert.equal((await fetch(url,{headers})).status,200);
+  assert.equal((await request(null,{authorization:''})).status,401);
+  assert.equal((await request(null,{authorization:'Bearer invalid'})).status,401);
+  const listing=await (await request()).json();
+  assert.equal(listing.recordings.length,1);
+  assert.equal(listing.recordings[0].exports.length,3);
+  assert.ok(!JSON.stringify(listing).includes('private.example'));
+  assert.equal((await request({action:'delete_all',id:row.id})).status,400);
+  assert.equal((await request({action:'delete_all',id:'invalid',confirmed:true})).status,404);
+  assert.equal(deleted,false);
+  assert.equal((await request({action:'delete_exports',id:row.id,confirmed:true})).status,200);
+  assert.deepEqual(await fs.readdir(target),['unrelated.mp4']);
+  assert.ok(await fs.stat(playlist));assert.equal(deleted,false);
+  const restarted=createPlexExporter(opts);
+  assert.equal((await restarted.manage([row])).recordings[0].suppressed,true);
+  await restarted.scan();
+  assert.deepEqual(await fs.readdir(target),['unrelated.mp4']);
+  assert.equal((await request({action:'restore',id:row.id,confirmed:true})).status,200);
+  assert.equal((await restarted.manage([row])).recordings[0].suppressed,false);
+  await fs.writeFile(path.join(target,files[0]),'test');
+  assert.equal((await request({action:'delete_all',id:row.id,confirmed:true})).status,200);
+  assert.equal(deleted,true);
+  assert.deepEqual(await fs.readdir(target),['unrelated.mp4']);
+});

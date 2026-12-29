@@ -231,7 +231,7 @@ function sendError(res, status, text) {
 }
 function validTarget(url) {return typeof url==='string' && url.startsWith('/') && !url.startsWith('//') && !url.includes('\\');}
 
-export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, autoLogin=null, log=()=>{} }={}) {
+export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, autoLogin=null, recordingManagement=null, log=()=>{} }={}) {
   const seenDiagnostics=new Map();
   // Fixed messages only: never log headers, URLs, account IDs, request bodies,
   // credentials, session tokens, upstream responses, or raw errors.
@@ -257,6 +257,7 @@ export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, au
     if (!prefix) return sendError(res,400,'Home Assistant Ingress path is missing. Open UHF Server from Home Assistant.');
     if (!validTarget(req.url)) return sendError(res,400,'Invalid request path.');
     const modulePath = req.url.split('?')[0];
+    if (recordingManagement && ['/__uhf_ha_recordings','/__uhf_ha_recordings/api'].includes(modulePath)) return recordingManagement(req,res,prefix);
     const isAutoUser = autoLoginAllowed(req.headers,autoLogin) && !!autoLogin?.password;
     if (modulePath===AUTO_LOGIN_PATH) {
       identityNote(req,isAutoUser);
@@ -329,6 +330,7 @@ export function createIngress({ upstreamPort=8000, allowedAddress=SUPERVISOR, au
           identityNote(req,isAutoUser);
           if (!body.trim()) return sendError(res,502,'UHF returned an empty web page. Check the UHF Server add-on logs.');
           body=rewriteHtml(body,prefix);
+          if (recordingManagement && upstream.statusCode===200) body=body.replace(/<\/body>/i,'<aside style="padding:12px;text-align:center"><a href="'+prefix+'/__uhf_ha_recordings">Manage Plex recordings</a></aside></body>');
           if (isAutoUser) {
             const before=body;
             body=refreshAppModule(body,prefix,revision);

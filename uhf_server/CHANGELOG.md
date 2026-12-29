@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.23 — clearer settings and recording management
+- Category-prefixed configuration labels and reordered options retain all existing settings keys and values.
+- Signed-in Ingress users can manage recognized Plex exports and completed UHF originals with explicit confirmation. Deleted export copies are not automatically recreated unless re-export is enabled for that recording.
+- Existing TS, MKV and MP4 conversion logic is unchanged. No Home Assistant package changes required.
+
 ## 0.1.22 — direct MP4 timestamp recovery
 - A direct MP4 TS remux that fails due to non-monotonic DTS retries with FFmpeg MPEG-TS discontinuity correction at 50 ms rather than timestamp clamping. Missing PTS retains the existing retry. No re-encoding.
 - The MKV intermediate for MP4 is now optional and disabled by default to avoid additional processing and storage. TS fallback and validation remain. No HA package changes.

@@ -103,3 +103,37 @@ If MP4 or MKV falls back to TS, enable Detailed Plex conversion diagnostics in a
 
 ### MKV conversion engine (0.1.20)
 Auto tries MKVToolNix first, then FFmpeg. Both use the same validated native TS input, preserve encoded video/audio and do not transcode. MKVToolNix output must complete without warnings and pass the existing packet validation. Choose mkvtoolnix or ffmpeg to limit to one engine. MP4 uses FFmpeg directly first; since 0.1.22 a non-monotonic DTS failure retries directly with a 50 ms MPEG-TS discontinuity threshold, while missing PTS uses generated timestamps. Both retries require clean final packet validation. Enable plex_export_mp4_mkv_recovery only if you want the optional temporary MKVToolNix intermediate after direct attempts fail; disabled by default. Both intermediate and final file must pass packet validation. Allow additional temporary space (roughly three copies during the optional MKV retry). No re-encoding; TS fallback remains available if both fail. TS remains a direct export. The native TS fallback remains available. The image includes a private Debian MKVToolNix runtime for amd64 and arm64; it increases image size, not continuous CPU usage.
+
+
+## Configuration categories
+
+The Configuration tab groups existing settings through category-prefixed labels:
+**Access** (password and automatic Home Assistant sign-in), **Recording** (storage
+and recording preferences), **Plex export** (basic export settings),
+**Conversion advanced** (remux engines, recovery and diagnostics), and
+**Monitoring** (Home Assistant sensors, logs and scan interval). Existing
+configuration keys are unchanged. Home Assistant renders these as a flat list,
+not separate collapsible sections.
+
+## Manage Plex recordings
+
+When automatic or manual Plex export is configured, open UHF Server through
+Home Assistant Ingress and follow **Manage Plex recordings** at the bottom of
+the UHF page. Sign in to UHF as usual (automatic sign-in also works).
+This shows completed HLS recordings and their recognized TS, MP4 and MKV
+exports in the configured export folder.
+
+- **Delete Plex copies**: confirm removal of the listed copies, keeping the
+  original. The add-on remembers this decision across restarts and skips
+  automatic and manual re-export of that recording.
+- **Delete original and Plex copies**: confirm permanent removal of both.
+  The original is deleted through the authenticated UHF API. If UHF cannot
+  remove it, refresh and check what remains; export suppression is retained.
+- **Allow re-export**: clear the suppression to permit export on a subsequent
+  scan. The existing conversion settings and cutoff still apply.
+
+Only recognized files in the configured Plex export folder and completed,
+direct-child UHF HLS recordings can be managed. Review files, renamed files,
+orphaned exports and externally deleted files are not managed; no originals
+are removed directly from the filesystem. Wait for active conversion to
+finish before deleting. Plex may need a library refresh to reflect deletions.

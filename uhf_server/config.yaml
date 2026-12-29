@@ -1,5 +1,5 @@
 name: UHF Server
-version: "0.1.22"
+version: "0.1.23"
 slug: uhf_server
 url: https://github.com/Game2Freak/HA-UHF-Server/tree/main/uhf_server
 description: Local UHF DVR server with Home Assistant storage and health monitoring, optional Plex export
@@ -34,7 +34,6 @@ options:
   ingress_auto_login: false
   ingress_auto_login_users: []
   ingress_auto_login_user_id: ""
-  monitor_token: ""
   recordings_directory: /media/uhf
   commercial_detection: false
   single_file_recordings: false
@@ -42,12 +41,13 @@ options:
   plex_export_manual_token: ""
   plex_export_directory: /media/uhf-plex
   plex_export_format: mkv
+  plex_export_existing: true
   plex_export_mkv_engine: auto
   plex_export_mp4_mkv_recovery: false
   plex_export_ts_fallback: true
   plex_export_diagnostics: false
   plex_export_recovery_policy: strict
-  plex_export_existing: true
+  monitor_token: ""
   log_level: INFO
   scan_interval: 300
 schema:
@@ -58,7 +58,6 @@ schema:
     - name: str
       user_id: str
   ingress_auto_login_user_id: str
-  monitor_token: password
   recordings_directory: str
   commercial_detection: bool
   single_file_recordings: bool
@@ -66,12 +65,13 @@ schema:
   plex_export_manual_token: password
   plex_export_directory: str
   plex_export_format: list(mkv|mp4|ts)
+  plex_export_existing: bool
   plex_export_mkv_engine: list(auto|ffmpeg|mkvtoolnix)
   plex_export_mp4_mkv_recovery: bool
   plex_export_ts_fallback: bool
   plex_export_diagnostics: bool
   plex_export_recovery_policy: list(strict|review|best_effort)
-  plex_export_existing: bool
+  monitor_token: password
   log_level: list(DEBUG|INFO|WARNING|ERROR|CRITICAL)
   scan_interval: int(60,3600)
 

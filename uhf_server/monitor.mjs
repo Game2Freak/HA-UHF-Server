@@ -7,8 +7,9 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
+import { createRecordingManagement } from './recording-management.mjs';
 
-export const ADDON_VERSION = '0.1.22';
+export const ADDON_VERSION = '0.1.23';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -292,7 +293,7 @@ async function main() {
       await fs.writeFile(cutoff, String(Date.now()), { flag: 'wx', mode: 0o600 }).catch(e => { if (e.code !== 'EEXIST') throw e; });
       const since = options.plex_export_existing ? 0 : Number(await fs.readFile(cutoff, 'utf8'));
       if (!Number.isFinite(since) || since < 0) throw new Error('Invalid export cutoff');
-      exporter = createPlexExporter({ source: directory, target, format: options.plex_export_format, since, automatic: options.plex_export, manual: Boolean(options.plex_export_manual_token), recoveryPolicy: options.plex_export_recovery_policy, nativePassword: options.server_password, tsFallback: options.plex_export_ts_fallback, diagnostics: options.plex_export_diagnostics, mkvmergePath: '/usr/local/bin/uhf-ha-mkvmerge', mkvEngine: options.plex_export_mkv_engine, mp4MkvRecovery: options.plex_export_mp4_mkv_recovery, log });
+      exporter = createPlexExporter({ source: directory, target, format: options.plex_export_format, since, automatic: options.plex_export, manual: Boolean(options.plex_export_manual_token), recoveryPolicy: options.plex_export_recovery_policy, nativePassword: options.server_password, tsFallback: options.plex_export_ts_fallback, diagnostics: options.plex_export_diagnostics, mkvmergePath: '/usr/local/bin/uhf-ha-mkvmerge', mkvEngine: options.plex_export_mkv_engine, mp4MkvRecovery: options.plex_export_mp4_mkv_recovery, suppressionPath: '/data/uhf/plex-export-suppressed.json', log });
       log('Plex export enabled: ' + target);
     } catch (e) { log('Plex export unavailable: ' + e.message); }
   }
@@ -316,7 +317,7 @@ async function main() {
     ? { userIds: allowedUsers, password: options.server_password } : null;
   if (options.ingress_auto_login && !autoLogin) log('Ingress auto-login unavailable: configure valid Home Assistant account IDs and keep the UHF password set. Manual sign-in remains available.');
   if (autoLogin) log('Ingress auto-login enabled for ' + allowedUsers.length + ' configured account(s).');
-  const ingress = createIngress({ autoLogin, log });
+  const ingress = createIngress({ autoLogin, log, recordingManagement: exporter && createRecordingManagement({exporter}) });
   await new Promise((resolve, reject) => { ingress.once('error', reject); ingress.listen(8100, '0.0.0.0', resolve); });
   log('Home Assistant Ingress listening on private port 8100.');
   log(`UHF ${UHF_VERSION}; recordings: ${options.recordings_directory}; monitoring: ${os.hostname()}:8099`);

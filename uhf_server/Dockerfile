@@ -24,11 +24,11 @@ COPY --from=mkv_runtime /opt/uhf-mkv /opt/uhf-mkv
 RUN ln -s /opt/uhf-mkv/run /usr/local/bin/uhf-ha-mkvmerge \
     && /usr/local/bin/uhf-ha-node --version && command -v uhf-server && ffmpeg -version \
     && /usr/local/bin/uhf-ha-mkvmerge --version
-COPY monitor.mjs ingress.mjs plex-export.mjs /opt/uhf-ha/
+COPY monitor.mjs ingress.mjs plex-export.mjs recording-management.mjs /opt/uhf-ha/
 LABEL io.hass.name="UHF Server" \
       io.hass.description="UHF DVR with monitoring and optional Plex export" \
       io.hass.type="addon" \
-      io.hass.version="0.1.22"
+      io.hass.version="0.1.23"
 EXPOSE 8000 8099 8100
 ENTRYPOINT ["/usr/local/bin/uhf-ha-node", "/opt/uhf-ha/monitor.mjs"]
 CMD []

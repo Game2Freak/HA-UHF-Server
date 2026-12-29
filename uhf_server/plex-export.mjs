@@ -223,13 +223,13 @@ function safeFailure(error) {
   const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export','Native TS file is incomplete or not MPEG-TS','Native TS copy size mismatch'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto", mp4MkvRecovery = false }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto", mp4MkvRecovery = false, suppressionPath = null }) {
   assertSeparate(source, target);
   if (!['auto','ffmpeg','mkvtoolnix'].includes(mkvEngine)) throw new Error('Invalid MKV engine');
   if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
   const reviewDir = target + '-review';
   if (recoveryPolicy !== 'strict') { assertSeparate(source, reviewDir); assertSeparate(target, reviewDir); }
-  let active = false, stopped = false, inventoryActive = false, child, copyAbort;
+  let active = false, stopped = false, inventoryActive = false, managementActive = false, child, copyAbort;
   const fallbackAttempts = new Map();
   const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending', plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_last_error: null, plex_export_last_error_file: null, plex_export_retrying: false, plex_export_stage: null };
   const exists = async file => {
@@ -508,19 +508,102 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     await fs.link(temp,name).catch(async e => { if (e.code !== 'EEXIST') throw e; await regular(name); });
     return name;
   }
+  async function readSuppressions() {
+    if (!suppressionPath) return new Set();
+    try {
+      const raw=await fs.readFile(suppressionPath,'utf8');
+      if(raw.length>4*1024*1024)throw new Error('Suppression state too large');
+      const data=JSON.parse(raw);
+      if(!Array.isArray(data)||data.length>20000||data.some(x=>typeof x!=='string'||x.length>255||path.basename(x)!==x))throw new Error('Invalid suppression state');
+      return new Set(data);
+    } catch(e) { if(e.code==='ENOENT')return new Set();throw e; }
+  }
+  async function writeSuppressions(entries) {
+    if(!suppressionPath||entries.size>20000)throw new Error('Suppression storage unavailable');
+    const tmp=suppressionPath+'.'+randomUUID()+'.partial';
+    try {
+      await fs.writeFile(tmp,JSON.stringify([...entries]),{flag:'wx',mode:0o600});
+      await fs.rename(tmp,suppressionPath);
+    } finally { await fs.unlink(tmp).catch(()=>{}); }
+  }
+  // Only a unique, completed, direct child of the recording directory may
+  // be managed. Never accept a path/name from the web client.
+  async function managedRecordings(recordings,suppressed) {
+    if(await fs.realpath(source)!==source||await fs.realpath(target)!==target)throw new Error('Storage path changed');
+    if(!Array.isArray(recordings)||recordings.length>5000)throw new Error('Unsupported recording list');
+    const found=[];
+    const safeText=x=>typeof x==='string'?x.slice(0,300):null;
+    for(const item of recordings){
+      if(!item||!['string','number'].includes(typeof item.id)||!String(item.id)||String(item.id).length>256||typeof item.file_path!=='string')continue;
+      const playlist=path.resolve(source,item.file_path),folder=path.dirname(playlist);
+      if(path.dirname(folder)!==source||path.basename(playlist)!=='index.m3u8'||path.basename(folder).startsWith('.'))continue;
+      try{
+        const original=await completedPlaylist(folder);
+        if(!original)continue;
+        const key=path.basename(folder),exports=[];
+        for(const fmt of ['ts','mkv','mp4']){
+          const name=exportName(key,fmt);
+          try{
+            const stat=await regular(path.join(target,name));
+            exports.push({name,format:fmt,size_mib:Math.round(stat.size/1048576*10)/10});
+          }catch(e){if(e.code!=='ENOENT')throw e;}
+        }
+        found.push({id:String(item.id),key,title:safeText(item.title)||safeText(item.name)||key.replace(/_/g,' '),channel:safeText(item.channel_name)||safeText(item.channel?.name)||safeText(item.channel),start_time:safeText(item.start_time),duration_seconds:Number.isFinite(item.duration_seconds)?item.duration_seconds:null,original:true,exports,suppressed:suppressed.has(key)});
+      }catch{ /* omit unsafe or missing recordings */ }
+    }
+    const ids=new Map(),keys=new Map();
+    for(const r of found){ids.set(r.id,(ids.get(r.id)||0)+1);keys.set(r.key,(keys.get(r.key)||0)+1);}
+    return found.filter(r=>ids.get(r.id)===1&&keys.get(r.key)===1);
+  }
+  async function manage(recordings,{action='list',id,removeOriginal}={}) {
+    if(!suppressionPath||stopped)return {status:503,error:'Recording management unavailable'};
+    if(action==='list'){
+      const entries=await readSuppressions();
+      const rows=await managedRecordings(recordings,entries);
+      return {status:200,recordings:rows.map(({key,...rest})=>rest),busy:active||managementActive};
+    }
+    if(!['delete_exports','delete_all','restore'].includes(action)||typeof id!=='string')return {status:400,error:'Invalid management action'};
+    if(active||managementActive)return {status:409,error:'An export or management action is running. Try again shortly.'};
+    managementActive=true;
+    try{
+      const suppressed=await readSuppressions();
+      const matches=(await managedRecordings(recordings,suppressed)).filter(r=>r.id===id);
+      if(matches.length!==1)return {status:404,error:'Completed recording no longer available'};
+      const row=matches[0];
+      if(action==='restore'){
+        suppressed.delete(row.key);await writeSuppressions(suppressed);
+        return {status:200,message:'Automatic export enabled again.'};
+      }
+      // Persist before unlinking anything, including when UHF deletion fails.
+      suppressed.add(row.key);await writeSuppressions(suppressed);
+      let removed=0;
+      for(const entry of row.exports){
+        const file=path.join(target,entry.name);
+        if(await fs.realpath(target)!==target)throw new Error('Storage path changed');
+        await regular(file); // refuse links and non-regular files
+        await fs.unlink(file);removed++;
+      }
+      await refreshLibrary();
+      if(action==='delete_all'){
+        if(typeof removeOriginal!=='function'||!await removeOriginal(row.id))return {status:502,error:'Plex copies deleted; UHF could not delete the original. Automatic export remains suppressed.'};
+      }
+      return {status:200,message:action==='delete_all'?'Original and '+removed+' Plex copy/copies deleted.':removed+' Plex copy/copies deleted. Original retained and automatic export suppressed.'};
+    }finally{managementActive=false;}
+  }
   async function scan(manualRequest = false) {
-    if (active || stopped) return;
+    if (active || managementActive || stopped) return;
     active = true;
     Object.assign(state, { plex_export_status: 'scanning', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0 });
     try {
       // Resolve again in case a storage mount has changed.
       if (await fs.realpath(source) !== source || await fs.realpath(target) !== target) throw new Error('Storage path changed');
       const jobs = [];
+      const suppressed = await readSuppressions();
       let visited = 0;
       for await (const entry of await fs.opendir(source)) {
         if (stopped) return;
         if (++visited > 5000) throw new Error('Recording scan limit exceeded');
-        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
+        if (!entry.isDirectory() || entry.name.startsWith('.') || suppressed.has(entry.name)) continue;
         const folder = path.join(source, entry.name);
         try {
           const name = exportName(entry.name, format), final = path.join(target, name);
@@ -698,9 +781,9 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     } catch (error) { state.plex_export_status = 'error'; failed(error); }
     finally { await refreshLibrary(); active = false; }
   }
-  return { scan, refreshLibrary, request: () => {
+  return { scan, refreshLibrary, manage, request: () => {
     if (stopped) return 'unavailable';
-    if (active) return 'busy';
+    if (active || managementActive) return 'busy';
     void scan(true);
     return 'accepted';
   }, snapshot: () => ({ ...state }), stop: () => { stopped = true; child?.kill('SIGTERM'); copyAbort?.abort(); } };
