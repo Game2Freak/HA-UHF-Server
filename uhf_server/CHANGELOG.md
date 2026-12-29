@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.18 — native TS-first MP4 and MKV
+- All formats now use the native UHF download or merged TS before optional FFmpeg stream-copy.
+- Validate remuxed packets before publication; optional automatic fallback retains the native TS if remux fails. Existing exports and recordings are never overwritten.
+- Show the active preparation/remux/validation stage in the existing progress card and report the reason for fallback. Avoid repeated fallback attempts until manual retry or restart.
+- Allow additional free space for the intermediate TS. No HA configuration update required.
+
 ## 0.1.17 — automatic native UHF downloads
 - TS mode downloads older completed segmented recordings via the native UHF library API, using a separate ordinary password-authenticated loopback session. New native index.ts files remain direct copies.
 - Validate packet framing, transfer size, unique recording path and unchanged source before atomic publication; report safe stage-specific errors and byte progress.

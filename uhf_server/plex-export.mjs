@@ -183,13 +183,14 @@ function safeFailure(error) {
   const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export','Native TS file is incomplete or not MPEG-TS','Native TS copy size mismatch'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true }) {
   assertSeparate(source, target);
   if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
   const reviewDir = target + '-review';
   if (recoveryPolicy !== 'strict') { assertSeparate(source, reviewDir); assertSeparate(target, reviewDir); }
   let active = false, stopped = false, inventoryActive = false, child, copyAbort;
-  const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending', plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_last_error: null, plex_export_last_error_file: null, plex_export_retrying: false };
+  const fallbackAttempts = new Map();
+  const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending', plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_last_error: null, plex_export_last_error_file: null, plex_export_retrying: false, plex_export_stage: null };
   const exists = async file => {
     try { await regular(file); return true; }
     catch (e) { if (e.code === 'ENOENT') return false; throw e; }
@@ -203,7 +204,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
   async function remux(input, output, duration, generateTimestamps = false, retryReason = null) {
     const allowDtsCorrection = generateTimestamps && retryReason?.includes('non-monotonic or invalid DTS');
     const args = ['-nostdin', '-v', allowDtsCorrection ? 'repeat+level+warning' : 'error', ...(allowDtsCorrection ? [] : ['-xerror']), '-n', '-progress', 'pipe:1', '-nostats', '-stats_period', '1', '-protocol_whitelist', 'file',
-      '-allowed_extensions', 'ALL', ...(generateTimestamps ? ['-fflags', '+genpts'] : []), '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
+      '-f', 'mpegts', ...(generateTimestamps ? ['-fflags', '+genpts'] : []), '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
       '-f', format === 'mkv' ? 'matroska' : 'mp4', output];
     await new Promise((resolve, reject) => {
       child = spawnProcess('ffmpeg', args, { stdio: ['ignore','pipe','pipe'] });
@@ -267,6 +268,41 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         reject(error);
       });
     }).finally(() => { child = undefined; });
+  }
+  async function verifyRemux(output) {
+    await regular(output);
+    await new Promise((resolve,reject) => {
+      child = spawnProcess('ffmpeg', ['-nostdin','-v','error','-xerror','-protocol_whitelist','file','-i',output,'-map','0:v','-map','0:a?','-c','copy','-f','null','-'], {stdio:['ignore','ignore','pipe']});
+      let errors = false;
+      child.stderr.on('data', chunk => { if (chunk.toString().trim()) errors = true; });
+      child.once('error',reject);
+      child.once('close',code => {
+        if (code === 0 && !errors) return resolve();
+        reject(Object.assign(new Error('Remux verification failed'),{exportReason:'Converted file failed FFmpeg packet validation'}));
+      });
+    }).finally(()=>{child=undefined;});
+  }
+  async function prepareTs(job,temp) {
+    state.plex_export_stage = 'preparing_ts';
+    state.plex_export_current_file = 'Preparing TS — ' + job.name;
+    if (job.recording.nativeTs) {
+      log('Plex export copying native UHF TS: ' + job.name);
+      await copyNativeTs(job.recording,temp);
+    } else {
+      if (nativePassword === null) throw Object.assign(new Error('Native TS unavailable'),{exportReason:'No completed native index.ts for this recording; use the UHF Library single-file download'});
+      log('Plex export requesting UHF native download: ' + job.name);
+      await downloadNativeTs(job.recording,temp);
+    }
+  }
+  async function assertUnchanged(job) {
+    if (await fs.realpath(source) !== source || await fs.realpath(target) !== target) throw new Error('Storage path changed');
+    const after = await completedPlaylist(job.folder);
+    if (!after || after.fingerprint !== job.recording.fingerprint) throw new Error('Recording changed during export');
+  }
+  async function publish(temp, final) {
+    await regular(temp);
+    await fs.chmod(temp, 0o644);
+    await fs.link(temp,final);
   }
   async function copyNativeTs(recording, temp) {
     const file = await fs.open(recording.nativeTs, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW);
@@ -413,14 +449,20 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           if (await exists(final)) { state.plex_export_completed++; continue; }
           const recording = await completedPlaylist(folder);
           if (!recording || recording.modified < since) continue;
-          if (format === 'ts' && !recording.nativeTs && nativePassword === null) {
+          if (!recording.nativeTs && nativePassword === null) {
             state.plex_export_failed++;
             const error = new Error('Native TS unavailable');
             error.exportReason = 'No completed native index.ts for this recording; use the UHF Library single-file download for older recordings';
             failed(error,name);
             continue;
           }
-          if (format !== 'ts' && recoveryPolicy !== 'strict' && !manualRequest) {
+          const fallbackName = exportName(entry.name,'ts'), fallbackFinal = path.join(target,fallbackName);
+          if (format !== 'ts' && tsFallback && !manualRequest && fallbackAttempts.get(name)?.fingerprint === recording.fingerprint && await exists(fallbackFinal)) {
+            state.plex_export_failed++;
+            failed({exportReason:fallbackAttempts.get(name).reason},name);
+            continue;
+          }
+          if (format !== 'ts' && recoveryPolicy !== 'strict' && !manualRequest && !tsFallback) {
             let existingReview = false;
             try {
               if (await fs.realpath(reviewDir) === reviewDir) existingReview = await exists(path.join(reviewDir,name));
@@ -433,56 +475,72 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
               continue;
             }
           }
-          jobs.push({ folder, name, final, recording });
+          jobs.push({ folder, name, final, recording, fallbackName, fallbackFinal });
         } catch (error) { state.plex_export_failed++; failed(error, exportName(entry.name, format)); }
       }
       state.plex_export_pending = jobs.length;
       for (const job of jobs) {
         if (stopped) break;
         const temp = path.join(target, '.uhf-export-' + randomUUID() + '.partial');
-        Object.assign(state, { plex_export_status: 'converting', plex_export_current_file: job.name, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: job.recording.duration === null ? null : Math.round(job.recording.duration) });
+        const staged = format === 'ts' ? temp : path.join(target, '.uhf-export-' + randomUUID() + '.partial');
+        Object.assign(state, { plex_export_status: 'converting', plex_export_current_file: job.name, plex_export_stage:'preparing_ts', plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: job.recording.duration === null ? null : Math.round(job.recording.duration) });
         log('Plex export started: ' + job.name);
         try {
           const disk = await fs.statfs(target, { bigint: true });
-          if (Number(disk.bavail * disk.bsize) < job.recording.bytes * 1.1 + 128 * 1024 ** 2) throw new Error('Low export storage');
+          if (Number(disk.bavail * disk.bsize) < job.recording.bytes * (format === 'ts' ? 1.1 : 2.2) + 128 * 1024 ** 2) throw new Error('Low export storage');
+          await prepareTs(job,staged);
+          if (stopped) break;
+          await assertUnchanged(job);
           let acceptedWarnings = null;
-          if (format === 'ts') {
-            if (job.recording.nativeTs) {
-              log('Plex export copying native UHF TS: ' + job.name);
-              await copyNativeTs(job.recording,temp);
-            } else {
-              log('Plex export requesting UHF native download: ' + job.name);
-              await downloadNativeTs(job.recording,temp);
-            }
-          } else try { await retryTimestamps(
-            (generate, reason) => remux(job.recording.playlist, temp, job.recording.duration, generate, reason),
-            async reason => {
-              if (stopped) throw new Error('Conversion stopped');
-              await fs.unlink(temp).catch(e => { if (e.code !== 'ENOENT') throw e; });
-              const beforeRetry = await completedPlaylist(job.folder);
-              if (!beforeRetry || beforeRetry.fingerprint !== job.recording.fingerprint) throw new Error('Recording changed during export');
-              Object.assign(state, { plex_export_retrying: true, plex_export_progress_percent: null, plex_export_processed_seconds: null });
-              log('Plex export retry with ' + (reason.includes('non-monotonic or invalid DTS') ? 'controlled DTS correction' : 'generated timestamps') + ': ' + job.name + ' (' + reason + ')');
-            }); }
-          catch (error) {
-            if (stopped || !error.reviewCandidate || recoveryPolicy === 'strict') throw error;
-            if (recoveryPolicy === 'best_effort' && error.warningOnly) {
-              acceptedWarnings = error.reviewSummary;
-              log('Plex export accepting completed recovery with warnings (best-effort policy): ' + job.name + ' (' + acceptedWarnings + ')');
-            } else {
-              const review = await saveReview(temp,job);
-              error.exportReason = 'Review copy saved: ' + review + '; not added to Plex. ' + error.reviewSummary;
-              throw error;
+          if (format !== 'ts') {
+            Object.assign(state,{plex_export_stage:'remuxing',plex_export_current_file:'Remuxing to '+format.toUpperCase()+' — '+job.name,plex_export_progress_percent:null,plex_export_processed_seconds:null});
+            log('Plex export remuxing validated TS to '+format.toUpperCase()+': '+job.name);
+            try {
+              try {
+                await retryTimestamps(
+                  (generate, reason) => remux(staged, temp, job.recording.duration, generate, reason),
+                  async reason => {
+                    if (stopped) throw new Error('Conversion stopped');
+                    await fs.unlink(temp).catch(e => { if (e.code !== 'ENOENT') throw e; });
+                    await assertUnchanged(job);
+                    Object.assign(state, { plex_export_retrying: true, plex_export_progress_percent: null, plex_export_processed_seconds: null });
+                    log('Plex export retry with ' + (reason.includes('non-monotonic or invalid DTS') ? 'controlled DTS correction' : 'generated timestamps') + ': ' + job.name + ' (' + reason + ')');
+                  });
+              } catch (error) {
+                if (stopped || !error.reviewCandidate || recoveryPolicy === 'strict') throw error;
+                if (recoveryPolicy === 'best_effort' && error.warningOnly) {
+                  acceptedWarnings = error.reviewSummary;
+                  log('Plex export accepting completed recovery with warnings (best-effort policy): ' + job.name + ' (' + acceptedWarnings + ')');
+                } else {
+                  const review = await saveReview(temp,job);
+                  error.exportReason = 'Review copy saved: ' + review + '; not added to Plex. ' + error.reviewSummary;
+                  throw error;
+                }
+              }
+              if (stopped) break;
+              Object.assign(state,{plex_export_stage:'validating',plex_export_current_file:'Checking '+format.toUpperCase()+' — '+job.name,plex_export_progress_percent:null,plex_export_processed_seconds:null,plex_export_retrying:false});
+              await verifyRemux(temp);
+            } catch (error) {
+              if (stopped || !tsFallback) throw error;
+              await assertUnchanged(job);
+              // Keep the validated TS instead of publishing questionable remux output.
+              // Existing files, including exports from a previous format selection, are never overwritten.
+              const reason = safeFailure(error);
+              let alreadyPresent = false;
+              try { await publish(staged,job.fallbackFinal); }
+              catch (e) { if (e.code !== 'EEXIST') throw e; await regular(job.fallbackFinal); alreadyPresent = true; }
+              const fallbackReason = format.toUpperCase()+' conversion failed: '+reason+'; '+(alreadyPresent?'existing TS retained: ':'TS fallback saved: ')+job.fallbackName;
+              fallbackAttempts.set(job.name,{fingerprint:job.recording.fingerprint,reason:fallbackReason});
+              if (fallbackAttempts.size > 5000) fallbackAttempts.delete(fallbackAttempts.keys().next().value);
+              state.plex_export_last_file = job.fallbackName;
+              await refreshLibrary();
+              throw Object.assign(new Error('Remux failed; TS retained'),{exportReason:fallbackReason});
             }
           }
-
           if (stopped) break;
-          await regular(temp);
-          const after = await completedPlaylist(job.folder);
-          if (!after || after.fingerprint !== job.recording.fingerprint) throw new Error('Recording changed during export');
-          await fs.chmod(temp, 0o644);
-          // Atomic no-overwrite publication on the same filesystem.
-          await fs.link(temp, job.final);
+          await assertUnchanged(job);
+          await publish(temp,job.final);
+          fallbackAttempts.delete(job.name);
           state.plex_export_progress_percent = 100;
           state.plex_export_completed++;
           state.plex_export_last_file = job.name;
@@ -492,8 +550,9 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           if (!stopped) { state.plex_export_failed++; if (state.plex_export_retrying) log('Plex export timestamp retry unsuccessful: ' + job.name); failed(e, job.name); }
         } finally {
           await fs.unlink(temp).catch(() => {});
+          if (staged !== temp) await fs.unlink(staged).catch(() => {});
           state.plex_export_pending--;
-          Object.assign(state, { plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_retrying: false });
+          Object.assign(state, { plex_export_current_file: null, plex_export_stage:null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_retrying: false });
         }
       }
       state.plex_export_status = state.plex_export_failed ? 'error' : 'idle';

@@ -6,6 +6,22 @@ import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError, retryTimestamps, isTimestampCorrection, summarizeRecoveryWarning } from './plex-export.mjs';
 
+// Simulates the normal authenticated UHF download of finalized synthetic test
+// media; real exporters always use the native API or a merged index.ts.
+function nativeFixture(playlist) {
+  return {nativePassword:'fixture-password',nativeFetch:async (url,opts)=>{
+    const u=new URL(url);
+    if(u.pathname==='/auth/password-login')return Response.json({id_token:'fixture-token'});
+    assert.equal(opts.headers.Authorization,'Bearer fixture-token');
+    if(u.pathname==='/auth/logout')return Response.json({});
+    if(u.pathname==='/dvr/recordings')return Response.json([{id:'fixture',file_path:playlist}]);
+    assert.equal(u.pathname,'/dvr/recordings/fixture/download');
+    const names=(await fs.readFile(playlist,'utf8')).split(/\r?\n/).filter(x=>x.endsWith('.ts'));
+    const bytes=Buffer.concat(await Promise.all(names.map(x=>fs.readFile(path.join(path.dirname(playlist),x)))));
+    return new Response(bytes,{headers:{'content-type':'video/mp2t','content-length':String(bytes.length)}});
+  }};
+}
+
 test('only complete local unencrypted playlists are eligible', async t => {
   const dir = await fs.mkdtemp(path.join(tmpdir(), 'uhf-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
@@ -39,7 +55,7 @@ test('remux synthetic recording; skip unfinished; preserve originals and existin
   await fs.writeFile(path.join(pending,'index.m3u8'), '#EXTM3U\n#EXTINF:2,\nsegment.ts\n');
   const before = await completedPlaylist(folder);
   for (const format of ['mkv', 'mp4']) {
-    const exporter = createPlexExporter({ source, target, format, log: console.log });
+    const exporter = createPlexExporter({ source, target, format, log: console.log, ...nativeFixture(path.join(folder,'index.m3u8')) });
     await exporter.scan();
     const final = path.join(target, exportName('Test_recording', format));
     assert.equal(exporter.snapshot().plex_export_completed, 1);
@@ -183,7 +199,7 @@ test('DTS recovery permits only known timestamp correction warnings', () => {
   assert.equal(isTimestampCorrection('corrupt packet in stream'),false);
   assert.equal(isTimestampCorrection('Non-monotonic DTS; previous: 960, current: 956; Error submitting a packet to the muxer: Invalid argument'),false);
 });
-test('backward DTS fixture fails strict remux but recovers without dropping video packets', async t => {
+test('backward DTS fixture rejects unvalidated remux and preserves all source TS packets', async t => {
   const root = await fs.mkdtemp(path.join(tmpdir(), 'uhf-dts-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const source = path.join(root,'source'), target = path.join(root,'target'), folder = path.join(source,'Timestamp_test');
@@ -196,12 +212,14 @@ test('backward DTS fixture fails strict remux but recovers without dropping vide
   const original = await completedPlaylist(folder);
   assert.throws(() => execFileSync('ffmpeg',['-v','error','-xerror','-i',playlist,'-map','0:v','-c','copy','-f','matroska',path.join(root,'strict.mkv')],{stdio:'pipe'}), error => /non.monoton/i.test(String(error.stderr)));
   const logs = [];
-  const exporter = createPlexExporter({source,target,log: line=>logs.push(line)});
+  const exporter = createPlexExporter({source,target,log: line=>logs.push(line), ...nativeFixture(playlist)});
   await exporter.scan();
-  assert.equal(exporter.snapshot().plex_export_failed,0, logs.join('\n'));
-  assert.equal(exporter.snapshot().plex_export_completed,1);
+  assert.equal(exporter.snapshot().plex_export_failed,1, logs.join('\n'));
+  assert.match(exporter.snapshot().plex_export_last_error,/failed FFmpeg packet validation/);
+  assert.equal(exporter.snapshot().plex_export_completed,0);
   assert.ok(logs.some(line=>line.includes('controlled DTS correction')));
-  const final=path.join(target,exportName('Timestamp_test','mkv'));
+  await assert.rejects(fs.stat(path.join(target,exportName('Timestamp_test','mkv'))),{code:'ENOENT'});
+  const final=path.join(target,exportName('Timestamp_test','ts'));
   // Compare packet counts, rather than trusting successful process exit alone.
   const packets=Number(JSON.parse(execFileSync('ffprobe',['-v','error','-count_packets','-select_streams','v','-show_entries','stream=nb_read_packets','-of','json',final],{encoding:'utf8'})).streams[0].nb_read_packets);
   assert.equal(packets,100);
@@ -229,7 +247,7 @@ test('automatic recovery policies isolate review copies, publish warning-only be
   const original=await completedPlaylist(folder);
   for (const [policy,severity,expectedPublish,expectedReview] of [
     ['strict','warning',false,false], ['review','warning',false,true],
-    ['best_effort','warning',true,false], ['best_effort','error',false,true]
+    ['best_effort','warning',false,false], ['best_effort','error',false,true]
   ]) {
     const target=path.join(root,policy+'-'+severity);await fs.mkdir(target);
     let calls=0;
@@ -244,11 +262,12 @@ test('automatic recovery policies isolate review copies, publish warning-only be
       `,'--',file,...args],options);
     };
     const logs=[];
-    const exporter=createPlexExporter({source,target,recoveryPolicy:policy,spawnProcess,log:line=>logs.push(line)});
+    const exporter=createPlexExporter({source,target,recoveryPolicy:policy,tsFallback:false,spawnProcess,log:line=>logs.push(line),...nativeFixture(playlist)});
     await exporter.scan();
     const name=exportName('Policy_test','mkv');
     assert.equal(exporter.snapshot().plex_export_file_count,expectedPublish?1:0,logs.join('\n'));
     assert.equal(exporter.snapshot().plex_export_failed,expectedPublish?0:1);
+    if(policy==='best_effort' && severity==='warning') assert.match(exporter.snapshot().plex_export_last_error,/failed FFmpeg packet validation/);
     const review=path.join(target+'-review',name);
     if (expectedReview) {
       assert.ok((await fs.stat(review)).size>0);
@@ -338,4 +357,47 @@ test('native API exports older segments with ordinary authentication, checks com
   assert.ok(!log.join(' ').includes('test-session')&&!log.join(' ').includes('test-local-password'));
   await exporter.scan();
   assert.equal(logout,3);
+});
+
+test('remux failure publishes validated native TS fallback once; manual scan retries and never overwrites', async t => {
+  const root=await fs.mkdtemp(path.join(tmpdir(),'uhf-remux-fallback-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'),target=path.join(root,'target'),folder=path.join(source,'Program');
+  await fs.mkdir(folder,{recursive:true});await fs.mkdir(target);
+  const playlist=path.join(folder,'index.m3u8');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=25','-t','2','-c:v','mpeg2video','-g','25','-hls_time','1','-hls_list_size','0','-f','hls',playlist]);
+  let calls=0, logs=[], fail=true;
+  const spawnProcess=(file,args,opts)=>{
+    calls++;
+    if(args.includes('matroska')) {
+      const input=args[args.indexOf('-i')+1];
+      assert.match(input,/\.partial$/);
+      assert.ok(!args.includes(playlist));
+      if(fail)return spawn(process.execPath,['-e','console.error("unsupported codec");process.exit(1)'],opts);
+    }
+    return spawn(file,args,opts);
+  };
+  const exporter=createPlexExporter({source,target,format:'mkv',manual:true,...nativeFixture(playlist),spawnProcess,log:x=>logs.push(x)});
+  await exporter.scan();
+  const fallback=path.join(target,exportName('Program','ts'));
+  const original=await fs.readFile(fallback);
+  assert.equal(exporter.snapshot().plex_export_failed,1);
+  assert.match(exporter.snapshot().plex_export_last_error,/TS fallback saved/);
+  assert.equal(exporter.snapshot().plex_export_file_count,1);
+  assert.equal(calls,1);
+  await exporter.scan();
+  assert.equal(calls,1,'automatic scan should not repeat a known fallback during this run');
+  fail=false;
+  await exporter.scan(true);
+  assert.equal(exporter.snapshot().plex_export_completed,1,logs.join('\n'));
+  assert.equal(exporter.snapshot().plex_export_failed,0);
+  assert.equal(exporter.snapshot().plex_export_file_count,2);
+  assert.deepEqual(await fs.readFile(fallback),original);
+  assert.equal((await fs.readdir(target)).length,2);
+  const target2=path.join(root,'no-fallback');await fs.mkdir(target2);
+  fail=true;
+  const disabled=createPlexExporter({source,target:target2,format:'mkv',tsFallback:false,...nativeFixture(playlist),spawnProcess});
+  await disabled.scan();
+  assert.equal(disabled.snapshot().plex_export_failed,1);
+  assert.deepEqual(await fs.readdir(target2),[]);
 });

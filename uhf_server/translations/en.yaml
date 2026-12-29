@@ -66,7 +66,10 @@ configuration:
     description: Separate writable folder under /media for finished MKV, MP4 or native TS files. Default /media/uhf-plex is accessible through the Home Assistant media Samba share if enabled. Plex should scan this folder, not the original UHF folder.
   plex_export_format:
     name: Plex file format
-    description: TS copies the native completed index.ts produced by UHF single-file recordings without FFmpeg or timestamp modifications. Enable UHF native single-file recordings for future recordings. Older completed segmented recordings automatically use the authenticated UHF Library single-file download. MKV and MP4 use FFmpeg stream-copy and do not re-encode audio or video.
+    description: TS copies the native completed index.ts produced by UHF single-file recordings without FFmpeg or timestamp modifications. Enable UHF native single-file recordings for future recordings. Older completed segmented recordings automatically use the authenticated UHF Library single-file download. MKV and MP4 first obtain the same native TS, then use FFmpeg stream-copy and validate the resulting file without re-encoding. Requires space for two temporary files.
+  plex_export_ts_fallback:
+    name: Keep TS if MP4 or MKV fails
+    description: Automatically save the validated native TS in the Plex folder when remuxing or validation fails. Existing files are never overwritten; the manual button can retry the preferred format. The failed preferred format remains visible in diagnostics.
   plex_export_recovery_policy:
     name: Automatic conversion recovery policy
     description: >-
