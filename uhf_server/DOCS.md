@@ -200,3 +200,58 @@ Existing successful conversion and fallback behaviour is preserved.
 
 XML parsing uses sax-js 1.6.1, vendored under its Blue Oak Model License;
 see vendor/sax-LICENSE.md.
+
+
+## Upstream UHF Server updates and rollback
+
+The add-on builds against a specific official UHF Server image. GitHub Actions
+checks for newer stable numerical versions daily. It also supports a manual
+check from the repository’s Actions tab. Only releases supporting Linux amd64
+and arm64 are candidates. The workflow pins the image digest, runs wrapper
+tests and YAML validation, builds and boots locally on both architectures, and
+checks the authenticated UHF recordings API. If any check fails, nothing is
+published. No UHF image is redistributed. A successful candidate is published
+as a new add-on version using a non-force, fast-forward-only commit.
+
+### Choose manual or automatic installation (Home Assistant app on iOS)
+
+Open Settings → Apps → UHF Server. Turn **Auto update** off to inspect and
+install each tested release manually, or on to let Home Assistant install
+published app updates automatically. Manual installation is recommended if
+you want to schedule a quiet time and test in your UHF iOS app before relying
+on the new version. Automatic updates can interrupt recordings during the
+build/restart. The scheduled GitHub workflow does not directly touch your
+Home Assistant server.
+
+### Prepare rollback before updating
+
+Open Settings → System → Backups → App update backups (in recent Home
+Assistant versions). Select **Backup before update** and set retention to at
+least two app update backups if storage allows. Check its backup location
+and ensure you can restore/decrypt the backup. For an especially important
+update, wait until no recordings or exports are active, stop UHF Server and
+take a manual backup selecting the UHF Server app. Then start it/update it.
+This app’s normal backups are hot, so making the database snapshot when
+recording is idle is important. The add-on’s private data includes its DVR
+database, options and export naming/suppression state; recordings under
+/media are separate. Protect the media directory separately if needed.
+
+### Restore the previous version from the Home Assistant app
+
+If the new version fails, turn **Auto update** off so it is not immediately
+reinstalled. Open Settings → System → Backups, select the previous UHF
+Server app-update backup, and restore that app (not the entire system).
+Restart the restored app if necessary and test the UHF iOS app, web UI,
+recording and export. The restore is handled by Home Assistant outside the
+UHF app, so the UHF web interface need not work. Available backups and
+rebuild/restore success depend on your Home Assistant installation and
+image availability; verify this workflow on your own system. Restoring
+database state also rolls back schedules and library changes made after
+the backup; existing media files may need reconciliation. Do not delete
+media to perform a rollback.
+
+This is a manual rollback, not an automatic host-level downgrade. Passing
+smoke tests cannot guarantee playback or every provider's recording
+compatibility. Test a short authorised recording and conversion on a quiet
+day. The wrapper does not acquire Docker socket access, Supervisor admin
+permissions or automatically restore databases.

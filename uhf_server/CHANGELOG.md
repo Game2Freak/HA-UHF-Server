@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.27 — tested upstream updates and rollback guide
+- Daily official UHF image version check, optional manual GitHub workflow dispatch, architecture-specific wrapper and authenticated API smoke tests before publishing a pinned update.
+- Choose manual or automatic installation with Home Assistant’s existing app update switch; document app-update backups and rollback from Home Assistant even when the UHF app cannot start.
+- Upstream version remains 2.3.0 in this release; no DVR or conversion changes.
+
 ## 0.1.26 — recording times and acknowledge conversion failures
 - Include recording start date and time in new Plex export names, with or without confirmed season/episode metadata. Existing exports and original filenames remain unchanged.
 - Show original recording folder and duration on the management page. Acknowledge / stop retrying keeps all media, clears the recording’s failure and persists retry suppression until allowed again.

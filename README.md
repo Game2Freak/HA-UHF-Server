@@ -137,3 +137,13 @@ Upstream is proprietary: [official source distribution repository and licence](h
 
 This repository distributes source only. The default workflow validates wrapper tests on both runner architectures. A separate manually triggered smoke workflow builds locally on each CI runner, starts UHF with temporary storage and checks the health endpoint, token enforcement and empty recording inventory. It never pushes a container image or uploads UHF binaries. Where CI runner availability is limited, run the smoke script on an authorised Docker host instead. Ingress was confirmed by the original user on their Pi; real-device performance sensors and notification delivery in v0.1.2 still need validation. The app is marked stable from v0.1.6 based on reported recording use. Optional Ingress auto-login remains opt-in and retains its manual fallback; future upgrades still need real-device validation.
 
+
+
+### Upstream updates and rollback
+
+The daily **Check and test upstream UHF updates** workflow checks official
+stable tags, pins the multi-architecture image digest, and publishes a new
+add-on version only after tests on amd64 and arm64 pass. Choose manual or
+automatic installation with Home Assistant's existing UHF Server Auto update
+switch. Use Home Assistant app-update backups to restore the prior version
+and app data if an update fails. See the [update and rollback instructions](uhf_server/DOCS.md#upstream-uhf-server-updates-and-rollback).

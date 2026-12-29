@@ -23,4 +23,5 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg mkvtoolnix
       - run: node --test tests/*.test.mjs uhf_server/plex-export.test.mjs
       - run: python tests/validate_yaml.py
+      - run: python -m unittest discover -s tests -p 'test_upstream_release.py'
 

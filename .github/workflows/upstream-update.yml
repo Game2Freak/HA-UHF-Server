@@ -1,0 +1,84 @@
+name: Check and test upstream UHF updates
+on:
+  schedule:
+    - cron: '37 4 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: upstream-uhf-release
+  cancel-in-progress: false
+jobs:
+  discover:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      digest: ${{ steps.check.outputs.digest }}
+      base: ${{ steps.base.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: base
+        run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - id: check
+        run: python3 scripts/upstream_release.py discover
+  test:
+    if: needs.discover.outputs.tag != ''
+    needs: discover
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.discover.outputs.base }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Stage pinned candidate
+        env:
+          UHF_TAG: ${{ needs.discover.outputs.tag }}
+          UHF_DIGEST: ${{ needs.discover.outputs.digest }}
+        run: python scripts/upstream_release.py stage --tag "$UHF_TAG" --digest "$UHF_DIGEST"
+      - run: python -m pip install 'PyYAML==6.0.2' 'Jinja2==3.1.6'
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg mkvtoolnix
+      - run: python -m unittest discover -s tests -p 'test_upstream_release.py'
+      - run: node --test tests/*.test.mjs uhf_server/plex-export.test.mjs
+      - run: python tests/validate_yaml.py
+      - name: Boot and authenticate against candidate locally
+        run: bash tests/docker-smoke.sh
+  publish:
+    needs: [discover, test]
+    if: needs.discover.outputs.tag != '' && needs.test.result == 'success' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.discover.outputs.base }}
+      - name: Publish only the tested candidate (fast-forward only)
+        env:
+          UHF_TAG: ${{ needs.discover.outputs.tag }}
+          UHF_DIGEST: ${{ needs.discover.outputs.digest }}
+          BASE: ${{ needs.discover.outputs.base }}
+        run: |
+          set -euo pipefail
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$BASE"
+          python3 scripts/upstream_release.py stage --tag "$UHF_TAG" --digest "$UHF_DIGEST"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add uhf_server/Dockerfile uhf_server/monitor.mjs uhf_server/config.yaml uhf_server/CHANGELOG.md
+          git commit -m "Update tested upstream UHF Server to $UHF_TAG"
+          git push origin HEAD:refs/heads/main
