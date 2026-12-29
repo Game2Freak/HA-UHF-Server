@@ -15,6 +15,7 @@ cat > "$work/data/options.json" <<'JSON'
 {"server_password":"smoke-test-only-password","monitor_token":"smoke-test-only-token-12345","scan_interval":60}
 JSON
 docker build --pull -t uhf-ha:smoke ./uhf_server
+docker run --rm --entrypoint /usr/local/bin/uhf-ha-mkvmerge uhf-ha:smoke --version
 docker run -d --name "$container" --init -v "$work/data:/data" -v "$work/media:/media" -p 127.0.0.1:18000:8000 -p 127.0.0.1:18099:8099 uhf-ha:smoke
 for attempt in $(seq 1 60); do
   if curl -fsS http://127.0.0.1:18099/health >/dev/null; then break; fi
@@ -26,3 +27,4 @@ test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/api/status
 test -d "$work/data/uhf"
 test -d "$work/media/uhf"
 docker stop -t 55 "$container"
+

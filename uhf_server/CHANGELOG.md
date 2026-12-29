@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.20 — alternative MKV remux engine
+- Auto MKV mode tries MKVToolNix first and FFmpeg if it fails. Both stream-copy from the validated native TS; no video or audio encoding is added.
+- Configurable MKV engine, MKVToolNix progress, strict exit and packet checks, and existing TS fallback. MP4 remains FFmpeg.
+- Bundle the CLI with a separate native Debian runtime on both supported architectures; CI exercises actual MKVToolNix when installed. No HA package or dashboard updates needed.
+
 ## 0.1.19 — actionable remux diagnostics
 - Recognize additional video-parameter and timestamp warning categories instead of vague fragments.
 - Optional detailed Plex conversion diagnostics log bounded, redacted local FFmpeg stderr for failed initial remux, timestamp retry and output validation; no authentication traffic is logged.

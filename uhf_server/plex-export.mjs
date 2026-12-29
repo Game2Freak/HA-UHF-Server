@@ -223,8 +223,9 @@ function safeFailure(error) {
   const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export','Native TS file is incomplete or not MPEG-TS','Native TS copy size mismatch'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto" }) {
   assertSeparate(source, target);
+  if (!['auto','ffmpeg','mkvtoolnix'].includes(mkvEngine)) throw new Error('Invalid MKV engine');
   if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
   const reviewDir = target + '-review';
   if (recoveryPolicy !== 'strict') { assertSeparate(source, reviewDir); assertSeparate(target, reviewDir); }
@@ -311,6 +312,37 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         reject(error);
       });
     }).finally(() => { child = undefined; });
+  }
+  // MKVToolNix is a separate container muxer, not a video encoder.
+  // Require a clean exit (1 means warnings) and the same packet validation
+  // as FFmpeg before publishing. No shell or user-provided arguments.
+  async function remuxMkvToolNix(input, output) {
+    if (!mkvmergePath) throw Object.assign(new Error('MKVToolNix unavailable'),{exportReason:'MKVToolNix is not installed'});
+    if (await exists(output)) throw new Error('Unexpected temporary output');
+    await new Promise((resolve,reject)=>{
+      child=spawnProcess(mkvmergePath,['--gui-mode','-o',output,input],{stdio:['ignore','pipe','pipe']});
+      let pending='', flagged=false;
+      const detail=diagnosticCollector(diagnostics);
+      const parse = line => {
+        const match=/^#GUI#progress (\d{1,3})%/.exec(line);
+        if(match)state.plex_export_progress_percent=Math.max(state.plex_export_progress_percent??0,Math.min(99,Number(match[1])));
+        else if (/^#GUI#(?:warning|error)|^(?:Warning|Error):/i.test(line)) {flagged=true;detail.feed(line+'\n');}
+      };
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data',chunk=>{
+        const lines=(pending+chunk).split(/\r?\n|\r/);
+        pending=lines.pop().slice(-4096);
+        for(const line of lines)parse(line);
+      });
+      child.stderr.on('data',chunk=>detail.feed(chunk));
+      child.once('error',error=>reject(Object.assign(error,{exportReason:'MKVToolNix could not start'})));
+      child.once('close',code=>{
+        if(pending)parse(pending);
+        if(code===0&&!flagged)return resolve();
+        detail.report(log,'MKVToolNix remux');
+        reject(Object.assign(new Error('MKVToolNix remux failed'),{exportReason:code===1||flagged?'MKVToolNix reported warnings or errors; output not published':'MKVToolNix failed (exit '+(code??'interrupted')+')'}));
+      });
+    }).finally(()=>{child=undefined;});
   }
   async function verifyRemux(output) {
     await regular(output);
@@ -541,7 +573,29 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           if (format !== 'ts') {
             Object.assign(state,{plex_export_stage:'remuxing',plex_export_current_file:'Remuxing to '+format.toUpperCase()+' — '+job.name,plex_export_progress_percent:null,plex_export_processed_seconds:null});
             log('Plex export remuxing validated TS to '+format.toUpperCase()+': '+job.name);
+            let mkvReason=null;
             try {
+              let usedMkvToolNix=false;
+              if (format === 'mkv' && mkvEngine !== 'ffmpeg' && (mkvmergePath || mkvEngine === 'mkvtoolnix')) {
+                try {
+                  Object.assign(state,{plex_export_current_file:'MKVToolNix — '+job.name,plex_export_progress_percent:null});
+                  log('Plex export trying MKVToolNix: '+job.name);
+                  await remuxMkvToolNix(staged,temp);
+                  if(stopped)break;
+                  Object.assign(state,{plex_export_stage:'validating',plex_export_current_file:'Checking MKV — '+job.name,plex_export_progress_percent:null});
+                  await verifyRemux(temp);
+                  usedMkvToolNix=true;
+                  log('Plex export MKVToolNix validated: '+job.name);
+                } catch(error) {
+                  if(stopped || mkvEngine==='mkvtoolnix')throw error;
+                  mkvReason=safeFailure(error);
+                  log('Plex export MKVToolNix unsuccessful: '+job.name+' ('+mkvReason+'); trying FFmpeg');
+                  await fs.unlink(temp).catch(e=>{if(e.code!=='ENOENT')throw e;});
+                  await assertUnchanged(job);
+                }
+              }
+              if(!usedMkvToolNix) {
+              Object.assign(state,{plex_export_stage:'remuxing',plex_export_current_file:'FFmpeg — '+job.name,plex_export_progress_percent:null});
               try {
                 await retryTimestamps(
                   (generate, reason) => remux(staged, temp, job.recording.duration, generate, reason),
@@ -566,12 +620,13 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
               if (stopped) break;
               Object.assign(state,{plex_export_stage:'validating',plex_export_current_file:'Checking '+format.toUpperCase()+' — '+job.name,plex_export_progress_percent:null,plex_export_processed_seconds:null,plex_export_retrying:false});
               await verifyRemux(temp);
+              }
             } catch (error) {
               if (stopped || !tsFallback) throw error;
               await assertUnchanged(job);
               // Keep the validated TS instead of publishing questionable remux output.
               // Existing files, including exports from a previous format selection, are never overwritten.
-              const reason = safeFailure(error);
+              const reason = (mkvReason ? mkvReason+'; FFmpeg: ' : '')+safeFailure(error);
               let alreadyPresent = false;
               try { await publish(staged,job.fallbackFinal); }
               catch (e) { if (e.code !== 'EEXIST') throw e; await regular(job.fallbackFinal); alreadyPresent = true; }

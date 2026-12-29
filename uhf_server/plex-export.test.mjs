@@ -408,3 +408,57 @@ test('remux failure publishes validated native TS fallback once; manual scan ret
   assert.equal(disabled.snapshot().plex_export_failed,1);
   assert.deepEqual(await fs.readdir(target2),[]);
 });
+
+test('automatic MKV engine tries MKVToolNix first, checks output, and falls back to FFmpeg on a warning', async t=>{
+  const root=await fs.mkdtemp(path.join(tmpdir(),'uhf-mkv-engine-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'),folder=path.join(source,'Program');
+  await fs.mkdir(folder,{recursive:true});
+  const playlist=path.join(folder,'index.m3u8');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=25','-t','2','-c:v','mpeg2video','-g','25','-hls_time','1','-hls_list_size','0','-f','hls',playlist]);
+  for(const [engine,warning,expected] of [['auto',false,'mkv'],['auto',true,'mkv'],['mkvtoolnix',true,'ts'],['ffmpeg',false,'mkv']]){
+    const target=path.join(root,engine+'-'+warning);await fs.mkdir(target);
+    const calls=[];
+    const spy=(file,args,opts)=>{
+      calls.push([file,...args]);
+      if(file==='fixture-mkvmerge'){
+        assert.deepEqual(args.slice(0,2),['--gui-mode','-o']);
+        if(warning)return spawn(process.execPath,['-e','console.log("#GUI#warning synthetic warning");process.exit(1)'],opts);
+        // Use FFmpeg only to synthesize a valid test result, not as the
+        // production MKVToolNix implementation.
+        return spawn(process.execPath,['-e',`
+          const {spawnSync}=require('node:child_process');
+          const r=spawnSync('ffmpeg',['-v','error','-f','mpegts','-i',process.argv[1],'-map','0:v','-map','0:a?','-c','copy','-f','matroska',process.argv[2]]);
+          console.log('#GUI#progress 100%');process.exit(r.status??1);
+        `,'--',args[3],args[2]],opts);
+      }
+      return spawn(file,args,opts);
+    };
+    const exporter=createPlexExporter({source,target,format:'mkv',mkvmergePath:'fixture-mkvmerge',mkvEngine:engine,...nativeFixture(playlist),spawnProcess:spy});
+    await exporter.scan();
+    assert.deepEqual(await fs.readdir(target),[exportName('Program',expected)]);
+    assert.equal(calls[0][0],engine==='ffmpeg'?'ffmpeg':'fixture-mkvmerge');
+    assert.equal(calls.some(c=>c[0]==='ffmpeg'&&c.includes('matroska')),engine==='ffmpeg'||(engine==='auto'&&warning));
+    if(expected==='mkv') assert.equal(exporter.snapshot().plex_export_failed,0);
+    else assert.match(exporter.snapshot().plex_export_last_error,/MKVToolNix reported warnings/);
+  }
+});
+
+let hasMkvToolNix=false;
+try{execFileSync('mkvmerge',['--version'],{stdio:'ignore'});hasMkvToolNix=true;}catch{}
+test('real MKVToolNix remuxes H264/AAC TS and retains both streams',{skip:!hasMkvToolNix},async t=>{
+  const root=await fs.mkdtemp(path.join(tmpdir(),'uhf-real-mkv-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'),folder=path.join(source,'Programme'),target=path.join(root,'target');
+  await fs.mkdir(folder,{recursive:true});await fs.mkdir(target);
+  const input=path.join(folder,'index.ts'),playlist=path.join(folder,'index.m3u8');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=25','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','3','-c:v','libx264','-g','25','-c:a','aac','-f','mpegts',input]);
+  await fs.writeFile(playlist,'#EXTM3U\n#EXTINF:3,\nindex.ts\n#EXT-X-ENDLIST\n');
+  const exporter=createPlexExporter({source,target,format:'mkv',mkvmergePath:'mkvmerge',mkvEngine:'mkvtoolnix',log:console.log});
+  await exporter.scan();
+  assert.equal(exporter.snapshot().plex_export_failed,0,exporter.snapshot().plex_export_last_error);
+  const final=path.join(target,exportName('Programme','mkv'));
+  const codecs=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name','-of','json',final],{encoding:'utf8'})).streams.map(s=>s.codec_name);
+  assert.deepEqual(codecs.sort(),['aac','h264']);
+  execFileSync('ffmpeg',['-v','error','-xerror','-i',final,'-f','null','-']);
+});
