@@ -485,7 +485,7 @@ test('MP4 failure retries via validated temporary MKV without encoding and clean
       }
       return spawn(file,args,opts);
     };
-    const exporter=createPlexExporter({source,target,format:'mp4',mkvmergePath:'fixture-mkvmerge',...nativeFixture(playlist),spawnProcess:spy,log:x=>logs.push(x)});
+    const exporter=createPlexExporter({source,target,format:'mp4',mkvmergePath:'fixture-mkvmerge',mp4MkvRecovery:true,...nativeFixture(playlist),spawnProcess:spy,log:x=>logs.push(x)});
     await exporter.scan();
     assert.equal(calls.filter(c=>c[0]==='fixture-mkvmerge').length,1);
     assert.equal(calls.filter(c=>c[0]==='ffmpeg'&&c.includes('mp4')&&c.includes('matroska')).length,1,logs.join('\n'));
@@ -497,4 +497,55 @@ test('MP4 failure retries via validated temporary MKV without encoding and clean
     }
     assert.equal((await completedPlaylist(folder)).fingerprint,original.fingerprint);
   }
+});
+
+test('MP4 direct DTS recovery uses 50ms TS threshold without intermediate or re-encoding',async t=>{
+  const root=await fs.mkdtemp(path.join(tmpdir(),'uhf-mp4-direct-repair-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'),folder=path.join(source,'Programme'),target=path.join(root,'target');
+  await fs.mkdir(folder,{recursive:true});await fs.mkdir(target);
+  const input=path.join(folder,'index.ts'),playlist=path.join(folder,'index.m3u8');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=25','-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','5','-c:v','libx264','-g','25','-c:a','aac','-f','mpegts',input]);
+  const buf=await fs.readFile(input);
+  let count=0;
+  function shift(k){
+    const v=((buf[k]>>1)&7)*2**30+buf[k+1]*2**22+(buf[k+2]>>1)*2**15+buf[k+3]*2**7+(buf[k+4]>>1);
+    const n=(v-25000+2**33)%2**33;
+    buf[k]=(buf[k]&0xf0)|((Math.floor(n/2**30)&7)*2)|1;
+    buf[k+1]=Math.floor(n/2**22)&255;buf[k+2]=((Math.floor(n/2**15)&127)*2)|1;buf[k+3]=Math.floor(n/2**7)&255;buf[k+4]=(n&127)*2|1;
+  }
+  for(let i=0;i<buf.length;i+=188){
+    if(buf[i]!==0x47||!(buf[i+1]&0x40))continue;
+    const type=(buf[i+3]>>4)&3;
+    if(type!==1&&type!==3)continue;
+    const j=i+4+(type===3?1+buf[i+4]:0);
+    if(j+19>i+188||buf[j]||buf[j+1]||buf[j+2]!==1||buf[j+3]<0xc0||buf[j+3]>0xdf)continue;
+    const flags=buf[j+7]>>6;
+    if(flags!==2&&flags!==3)continue;
+    if(++count!==2&&count!==3)continue;
+    shift(j+9);if(flags===3)shift(j+14);
+  }
+  assert.ok(count>=3);
+  await fs.writeFile(input,buf);
+  await fs.writeFile(playlist,'#EXTM3U\n#EXTINF:5,\nindex.ts\n#EXT-X-ENDLIST\n');
+  const calls=[];
+  const spy=(file,args,opts)=>{
+    calls.push([file,...args]);
+    assert.equal(file,'ffmpeg');
+    if(args.includes('mp4')&&!args.includes('-dts_delta_threshold'))return spawn(process.execPath,['-e','console.error("Non-monotonic DTS");process.exit(1)'],opts);
+    return spawn(file,args,opts);
+  };
+  const exporter=createPlexExporter({source,target,format:'mp4',mkvmergePath:'unused',spawnProcess:spy});
+  await exporter.scan();
+  assert.equal(exporter.snapshot().plex_export_failed,0,exporter.snapshot().plex_export_last_error);
+  const retry=calls.find(c=>c.includes('-dts_delta_threshold'));
+  assert.ok(retry.indexOf('-dts_delta_threshold')<retry.indexOf('-i'));
+  assert.equal(retry[retry.indexOf('-dts_delta_threshold')+1],'0.05');
+  assert.ok(retry.includes('copy'));
+  const final=path.join(target,exportName('Programme','mp4'));
+  const streams=JSON.parse(execFileSync('ffprobe',['-v','error','-show_entries','stream=codec_name,nb_frames,duration','-of','json',final],{encoding:'utf8'})).streams;
+  assert.equal(streams[0].codec_name,'h264');assert.equal(Number(streams[0].nb_frames),125);
+  assert.equal(streams[1].codec_name,'aac');assert.ok(Math.abs(Number(streams[0].duration)-Number(streams[1].duration))<0.1);
+  const result=execFileSync('ffmpeg',['-v','error','-xerror','-i',final,'-f','null','-'],{stdio:['ignore','pipe','pipe']});
+  assert.deepEqual(await fs.readdir(target),[exportName('Programme','mp4')]);
 });

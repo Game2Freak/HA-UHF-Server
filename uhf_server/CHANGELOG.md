@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.22 — direct MP4 timestamp recovery
+- A direct MP4 TS remux that fails due to non-monotonic DTS retries with FFmpeg MPEG-TS discontinuity correction at 50 ms rather than timestamp clamping. Missing PTS retains the existing retry. No re-encoding.
+- The MKV intermediate for MP4 is now optional and disabled by default to avoid additional processing and storage. TS fallback and validation remain. No HA package changes.
+
 ## 0.1.21 — MP4 via MKV recovery
 - When direct MP4 remux fails, try a temporary MKVToolNix intermediate and then FFmpeg MKV-to-MP4 stream-copy, with validation at both stages. No audio or video encoding; original TS fallback and files remain intact.
 - Check extra disk space before creating the intermediate. Clean up temporary files on completion or failure.

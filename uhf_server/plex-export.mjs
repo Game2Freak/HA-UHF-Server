@@ -223,7 +223,7 @@ function safeFailure(error) {
   const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export','Native TS file is incomplete or not MPEG-TS','Native TS copy size mismatch'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto" }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto", mp4MkvRecovery = false }) {
   assertSeparate(source, target);
   if (!['auto','ffmpeg','mkvtoolnix'].includes(mkvEngine)) throw new Error('Invalid MKV engine');
   if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
@@ -242,10 +242,10 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     state.plex_export_last_error_file = filename;
     log('Plex export deferred/failed: ' + (filename || 'scan') + ' (' + reason + ')');
   }
-  async function remux(input, output, duration, generateTimestamps = false, retryReason = null, inputFormat = 'mpegts') {
-    const allowDtsCorrection = generateTimestamps && retryReason?.includes('non-monotonic or invalid DTS');
+  async function remux(input, output, duration, generateTimestamps = false, retryReason = null, inputFormat = 'mpegts', directDtsRepair = false) {
+    const allowDtsCorrection = !directDtsRepair && generateTimestamps && retryReason?.includes('non-monotonic or invalid DTS');
     const args = ['-nostdin', '-v', allowDtsCorrection ? 'repeat+level+warning' : 'error', ...(allowDtsCorrection ? [] : ['-xerror']), '-n', '-progress', 'pipe:1', '-nostats', '-stats_period', '1', '-protocol_whitelist', 'file',
-      '-f', inputFormat, ...(generateTimestamps ? ['-fflags', '+genpts'] : []), '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
+      '-f', inputFormat, ...(directDtsRepair ? ['-dts_delta_threshold','0.05'] : generateTimestamps ? ['-fflags', '+genpts'] : []), '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
       '-f', format === 'mkv' ? 'matroska' : 'mp4', output];
     await new Promise((resolve, reject) => {
       child = spawnProcess('ffmpeg', args, { stdio: ['ignore','pipe','pipe'] });
@@ -598,17 +598,16 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
               if(!usedMkvToolNix) {
               Object.assign(state,{plex_export_stage:'remuxing',plex_export_current_file:'FFmpeg — '+job.name,plex_export_progress_percent:null});
               try {
-                // For MP4, an intermediate MKV is a better second attempt
-                // than repeating the same TS timestamp repair.
-                if (format==='mp4' && mkvmergePath) await remux(staged,temp,job.recording.duration);
-                else await retryTimestamps(
-                  (generate, reason) => remux(staged, temp, job.recording.duration, generate, reason),
+                // MPEG-TS supports discontinuity correction. For MP4 use a
+                // bounded direct retry rather than clamping individual DTS.
+                await retryTimestamps(
+                  (generate, reason) => remux(staged, temp, job.recording.duration, generate, reason,'mpegts',format==='mp4'&&generate&&reason?.includes('non-monotonic or invalid DTS')),
                   async reason => {
                     if (stopped) throw new Error('Conversion stopped');
                     await fs.unlink(temp).catch(e => { if (e.code !== 'ENOENT') throw e; });
                     await assertUnchanged(job);
                     Object.assign(state, { plex_export_retrying: true, plex_export_progress_percent: null, plex_export_processed_seconds: null });
-                    log('Plex export retry with ' + (reason.includes('non-monotonic or invalid DTS') ? 'controlled DTS correction' : 'generated timestamps') + ': ' + job.name + ' (' + reason + ')');
+                    log('Plex export retry with ' + (reason.includes('non-monotonic or invalid DTS') ? (format==='mp4'?'direct TS discontinuity correction (50 ms threshold)':'controlled DTS correction') : 'generated timestamps') + ': ' + job.name + ' (' + reason + ')');
                   });
               } catch (error) {
                 if (stopped || !error.reviewCandidate || recoveryPolicy === 'strict') throw error;
@@ -629,7 +628,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
               if (stopped) throw error;
               let conversionError=error;
               const initialReason=safeFailure(error);
-              if(format==='mp4' && mkvmergePath && !/storage full|permission denied|codec incompatible|atomic publication/i.test(initialReason)) {
+              if(format==='mp4' && mp4MkvRecovery && mkvmergePath && !/storage full|permission denied|codec incompatible|atomic publication/i.test(initialReason)) {
                 try {
                   await fs.unlink(temp).catch(e=>{if(e.code!=='ENOENT')throw e;});
                   await assertUnchanged(job);
