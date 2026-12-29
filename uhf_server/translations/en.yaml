@@ -84,14 +84,25 @@ configuration:
   plex_metadata_enabled:
     name: Programme metadata · Episode naming
     description: When enabled, use a confirmed season and episode number for new Plex exports. Existing files keep their names. Unmatched programmes retain the current date-based filename. No video re-encoding.
-  plex_metadata_epg_url:
-    name: Programme metadata · XMLTV guide URL
+  plex_metadata_epg_server:
+    name: Programme metadata · EPG server address
     description: >-
-      Optional full XMLTV URL supplied by your authorized TV provider, including any required query credentials.
-      For example https://PROVIDER/xmltv.php?username=USERNAME&password=PASSWORD.
-      Use HTTPS if available. This field is masked; do not share it in logs or screenshots.
-      The guide is fetched only when new exports need names, at most hourly following a successful fetch.
-      Leave blank if you have no guide. Stream URLs and passwords are not sent to TVmaze.
+      Enter your authorized Xtream Codes provider's server address including http:// or https:// and the port if needed.
+      For example http://PROVIDER:80. Do not include the username, password or query string.
+      The add-on automatically appends /xmltv.php and builds the guide URL. Use HTTPS if available.
+      Leave all three provider fields blank if using a legacy full XMLTV URL or no guide.
+  plex_metadata_epg_username:
+    name: Programme metadata · EPG username
+    description: Your TV provider's username, not the UHF server or Home Assistant login. Masked to protect your credentials.
+  plex_metadata_epg_password:
+    name: Programme metadata · EPG password
+    description: Your TV provider's password. The add-on encodes special characters automatically. This field is masked.
+  plex_metadata_epg_url:
+    name: Programme metadata · Legacy full guide URL (optional)
+    description: >-
+      Optional custom XMLTV URL, retained for existing installations and providers using a different URL format.
+      Used only if the new server address, username and password are all blank. Otherwise the new fields take priority.
+      Leave blank when using the three separate fields. Never share this value in logs or screenshots.
   plex_metadata_tvmaze:
     name: Programme metadata · TVmaze lookup
     description: >-

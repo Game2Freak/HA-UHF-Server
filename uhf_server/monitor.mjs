@@ -8,9 +8,9 @@ import { fileURLToPath } from 'node:url';
 import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
 import { createRecordingManagement } from './recording-management.mjs';
-import { createMetadataResolver } from './metadata.mjs';
+import { createMetadataResolver, buildEpgUrl } from './metadata.mjs';
 
-export const ADDON_VERSION = '0.1.24';
+export const ADDON_VERSION = '0.1.25';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -24,10 +24,10 @@ export function validateOptions(raw) {
     server_password: '', allow_unprotected_server: false, monitor_token: '', ingress_auto_login: false, ingress_auto_login_users: [], ingress_auto_login_user_id: '',
     recordings_directory: '/media/uhf', commercial_detection: false,
     single_file_recordings: false, plex_export: false, plex_export_directory: '/media/uhf-plex',
-    plex_export_format: 'mkv', plex_export_mkv_engine: 'auto', plex_export_mp4_mkv_recovery: false, plex_export_ts_fallback: true, plex_export_diagnostics: false, plex_export_recovery_policy: 'strict', plex_export_manual_token: '', plex_export_existing: true, plex_metadata_enabled: false, plex_metadata_epg_url: '', plex_metadata_tvmaze: true, log_level: 'INFO', scan_interval: 300,
+    plex_export_format: 'mkv', plex_export_mkv_engine: 'auto', plex_export_mp4_mkv_recovery: false, plex_export_ts_fallback: true, plex_export_diagnostics: false, plex_export_recovery_policy: 'strict', plex_export_manual_token: '', plex_export_existing: true, plex_metadata_enabled: false, plex_metadata_epg_server: '', plex_metadata_epg_username: '', plex_metadata_epg_password: '', plex_metadata_epg_url: '', plex_metadata_tvmaze: true, log_level: 'INFO', scan_interval: 300,
     ...raw,
   };
-  for (const key of ['server_password', 'monitor_token', 'ingress_auto_login_user_id', 'recordings_directory', 'plex_export_directory', 'plex_export_format', 'plex_export_mkv_engine', 'plex_export_recovery_policy', 'plex_export_manual_token', 'plex_metadata_epg_url', 'log_level']) {
+  for (const key of ['server_password', 'monitor_token', 'ingress_auto_login_user_id', 'recordings_directory', 'plex_export_directory', 'plex_export_format', 'plex_export_mkv_engine', 'plex_export_recovery_policy', 'plex_export_manual_token', 'plex_metadata_epg_server', 'plex_metadata_epg_username', 'plex_metadata_epg_password', 'plex_metadata_epg_url', 'log_level']) {
     if (typeof options[key] !== 'string') throw new Error(`Invalid ${key}`);
   }
   for (const key of ['allow_unprotected_server', 'ingress_auto_login', 'commercial_detection', 'single_file_recordings', 'plex_export', 'plex_export_existing', 'plex_export_ts_fallback', 'plex_export_diagnostics', 'plex_export_mp4_mkv_recovery', 'plex_metadata_enabled', 'plex_metadata_tvmaze']) {
@@ -297,12 +297,9 @@ async function main() {
       const namingDirectory='/data/uhf/metadata-names';
       await fs.mkdir(namingDirectory,{recursive:true,mode:0o700});
       let epgUrl='';
-      if(options.plex_metadata_enabled&&options.plex_metadata_epg_url){
-        try{
-          const u=new URL(options.plex_metadata_epg_url.trim());
-          if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.hash||u.href.length>4096)throw Error('Invalid guide URL');
-          epgUrl=u.href;
-        }catch{log('Invalid XMLTV guide URL; using other metadata or existing filenames.');}
+      if(options.plex_metadata_enabled){
+        try{epgUrl=buildEpgUrl(options);}
+        catch{log('Invalid or incomplete XMLTV provider settings; using other metadata or existing filenames.');}
       }
       const metadataResolver=options.plex_metadata_enabled?createMetadataResolver({source:directory,password:options.server_password,epgUrl,tvmaze:options.plex_metadata_tvmaze,log}):null;
       exporter = createPlexExporter({ source: directory, target, format: options.plex_export_format, since, automatic: options.plex_export, manual: Boolean(options.plex_export_manual_token), recoveryPolicy: options.plex_export_recovery_policy, nativePassword: options.server_password, tsFallback: options.plex_export_ts_fallback, diagnostics: options.plex_export_diagnostics, mkvmergePath: '/usr/local/bin/uhf-ha-mkvmerge', mkvEngine: options.plex_export_mkv_engine, mp4MkvRecovery: options.plex_export_mp4_mkv_recovery, suppressionPath: '/data/uhf/plex-export-suppressed.json', namingDirectory, metadataResolver, log });

@@ -2,6 +2,32 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import sax from './vendor/sax.cjs';
 
+// Construct the provider URL locally. A configured split form takes precedence
+// over the legacy full URL; incomplete split fields never reuse old credentials.
+export function buildEpgUrl(options={}) {
+  const server=(options.plex_metadata_epg_server||'').trim();
+  const username=options.plex_metadata_epg_username||'';
+  const password=options.plex_metadata_epg_password||'';
+  const legacy=(options.plex_metadata_epg_url||'').trim();
+  try {
+    if(server||username||password) {
+      if(!server||!username||!password||!/^https?:\/\//i.test(server)||/[?#\\\s]/.test(server))throw Error();
+      const u=new URL(server);
+      if(!['http:','https:'].includes(u.protocol)||u.username||u.password||!u.hostname)throw Error();
+      const base=u.pathname.replace(/\/+$/,'');
+      u.pathname=base.endsWith('/xmltv.php')?base:base+'/xmltv.php';
+      u.searchParams.set('username',username);
+      u.searchParams.set('password',password);
+      if(u.href.length>4096)throw Error();
+      return u.href;
+    }
+    if(!legacy)return '';
+    const u=new URL(legacy);
+    if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.hash||u.href.length>4096)throw Error();
+    return u.href;
+  }catch{throw Error('Invalid or incomplete XMLTV provider settings.');}
+}
+
 const HOUR=3600000, MAX_GUIDE_BYTES=64*1024*1024, MAX_JSON_BYTES=8*1024*1024;
 const text=x=>typeof x==='string'&&x.length<=400?x.trim():'';
 export const normalized=x=>text(x).normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.25 — simpler EPG setup
+- Separate EPG server address, username and password configuration fields. The add-on constructs the XMLTV URL locally, safely encoding credentials.
+- Existing custom guide URLs remain supported when all three new fields are blank. Incomplete settings fall back to other metadata or existing filenames without stopping the add-on.
+- Conversion, deletion and metadata matching are unchanged.
+
 ## 0.1.24 — optional programme metadata
 - Grouped, opt-in XMLTV guide and TVmaze options for confident episode naming of new Plex exports, with the existing date-based filename as fallback.
 - Match programme title, unique channel and broadcast interval; support zero-based XMLTV season/episode numbers and explicit SxxExx. TVmaze searches exact series and episode title only, not assumed first-air dates.

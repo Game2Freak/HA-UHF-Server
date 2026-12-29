@@ -4,13 +4,33 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { parseGuide, recordingQuery, episodeNumber, xmlTime, createMetadataResolver } from '../uhf_server/metadata.mjs';
+import { parseGuide, recordingQuery, episodeNumber, xmlTime, createMetadataResolver, buildEpgUrl } from '../uhf_server/metadata.mjs';
 import { createPlexExporter, exportName } from '../uhf_server/plex-export.mjs';
 const source='/media/uhf',folder=source+'/Gold_Rush_2026';
 const rec={id:'gold',name:'Gold Rush',channel_name:'Discovery HD',start_time:'2026-12-26T17:58:00Z',duration_seconds:4020,file_path:folder+'/index.m3u8',stream_url:'http://private.invalid/secret'};
 const xml=(programmes,channels='<channel id="discovery"><display-name>Discovery</display-name></channel>')=>'<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE tv SYSTEM "xmltv.dtd"><tv>'+channels+programmes+'</tv>';
 const programme=(body='')=>'<programme start="20261226180000 +0000" stop="20261226190000 +0000" channel="discovery"><title>Gold Rush</title>'+body+'</programme>';
 async function parse(body,rows=[rec],channels){return [...(await parseGuide(new Response(xml(body,channels)).body,rows.map(r=>recordingQuery(r,source)))).values()];}
+test('separate guide fields build encoded provider URL and preserve legacy compatibility',()=>{
+  const options={plex_metadata_epg_server:'http://provider.invalid:8080/',plex_metadata_epg_username:'user+ name&',plex_metadata_epg_password:'p@ss?word#= +%',plex_metadata_epg_url:'https://legacy.invalid/custom.xml'};
+  const url=new URL(buildEpgUrl(options));
+  assert.equal(url.origin,'http://provider.invalid:8080');
+  assert.equal(url.pathname,'/xmltv.php');
+  assert.equal(url.searchParams.get('username'),options.plex_metadata_epg_username);
+  assert.equal(url.searchParams.get('password'),options.plex_metadata_epg_password);
+  assert.equal([...url.searchParams].length,2);
+  for(const server of ['https://provider.invalid/base','https://provider.invalid/base/','https://provider.invalid/base/xmltv.php']){
+    const result=new URL(buildEpgUrl({...options,plex_metadata_epg_server:server}));
+    assert.equal(result.pathname,'/base/xmltv.php');
+  }
+  assert.equal(buildEpgUrl({plex_metadata_epg_url:options.plex_metadata_epg_url}),options.plex_metadata_epg_url);
+  assert.equal(buildEpgUrl({}), '');
+  for(const server of ['ftp://provider.invalid','http://user:secret@provider.invalid','https://provider.invalid?other=1','https://provider.invalid#fragment','provider.invalid','']){
+    assert.throws(()=>buildEpgUrl({...options,plex_metadata_epg_server:server}),{message:'Invalid or incomplete XMLTV provider settings.'});
+  }
+  assert.throws(()=>buildEpgUrl({...options,plex_metadata_epg_password:''}),/Invalid or incomplete/);
+  assert.throws(()=>buildEpgUrl({plex_metadata_epg_username:'new-user',plex_metadata_epg_url:options.plex_metadata_epg_url}),/Invalid or incomplete/);
+});
 test('XMLTV matches exact title, unique channel and UK winter recording time including padding',async()=>{
   assert.deepEqual(await parse(programme('<episode-num system="xmltv_ns">10.5.</episode-num><sub-title>Test &amp; ice</sub-title>')),[{number:{season:11,number:6},subtitle:'Test & ice'}]);
   assert.equal(xmlTime('20261226190000 +0100'),Date.parse('2026-12-26T18:00:00Z'));

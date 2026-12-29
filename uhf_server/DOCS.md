@@ -145,11 +145,18 @@ Enable **Programme metadata · Episode naming** to use confirmed series and
 episode numbers for new exports. It is disabled by default. No HA package,
 Plex account token, API key, or re-encoding is required.
 
-1. In the add-on Configuration, enter your authorized provider's full XMLTV
-   URL in **Programme metadata · XMLTV guide URL**. For example
-   `https://PROVIDER/xmltv.php?username=USERNAME&password=PASSWORD`.
-   Prefer HTTPS if available; HTTP exposes credentials to the network between
-   the add-on and provider. Enter the real URL only in your local masked field.
+1. In the add-on Configuration, enter your authorized provider's details separately:
+   - **Programme metadata · EPG server address**: for example `http://PROVIDER:80`.
+   - **Programme metadata · EPG username**: your provider's username.
+   - **Programme metadata · EPG password**: your provider's password.
+
+   The add-on automatically constructs the XMLTV URL and safely encodes special
+   characters in the credentials. Prefer HTTPS if available; HTTP exposes
+   credentials to the network between the add-on and provider. The username and
+   password fields are masked. If your provider supplies a different full guide
+   URL, or you already configured one before v0.1.25, leave all three separate
+   fields blank and use **Programme metadata · Legacy full guide URL (optional)**.
+   Incomplete new fields do not silently reuse an older URL.
    The add-on does not extract credentials from UHF recording stream URLs.
 2. Keep **Programme metadata · TVmaze lookup** enabled if you want optional
    public TVmaze metadata. Disable it to avoid TVmaze requests entirely.
