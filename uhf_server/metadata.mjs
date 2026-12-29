@@ -62,17 +62,31 @@ function recordingTime(raw){
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i.test(text(raw)))return null;
   const ms=Date.parse(raw);return Number.isFinite(ms)?ms:null;
 }
+// For filenames, a timezone-qualified timestamp can be converted to the
+// add-on's timezone. If UHF supplies a naive timestamp, preserve its clock
+// text without guessing an offset (never use it for EPG matching).
+export function filenameStartTime(raw,timeZone=process.env.TZ||'UTC'){
+  const str=text(raw),m=/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})?$/i.exec(str);
+  if(!m||xmlTime(m.slice(1,7).join(''))===null)return '';
+  const start=recordingTime(str);
+  if(start===null)return m[1]+'.'+m[2]+'.'+m[3]+' '+m[4]+'-'+m[5];
+  let parts;
+  try{parts=new Intl.DateTimeFormat('en-GB',{timeZone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(start))}
+  catch{return filenameStartTime(str,'UTC')}
+  const vals=Object.fromEntries(parts.map(p=>[p.type,p.value]));
+  return vals.year+'.'+vals.month+'.'+vals.day+' '+vals.hour+'-'+vals.minute;
+}
 export function recordingQuery(item,source){
   if(!item||typeof item.file_path!=='string')return null;
   const playlist=path.resolve(source,item.file_path),folder=path.dirname(playlist);
-  if(path.dirname(folder)!==source||path.basename(playlist)!=='index.m3u8')return null;
+  if(path.dirname(folder)!==source||!['index.m3u8','index.ts'].includes(path.basename(playlist)))return null;
   const title=text(item.title)||text(item.name)||text(item.programme_title)||text(item.program_title);
   const channel=text(item.channel_name)||text(item.channel?.name)||text(item.channel);
   const start=recordingTime(item.start_time);
   const duration=Number.isFinite(item.duration_seconds)&&item.duration_seconds>0&&item.duration_seconds<=86400?item.duration_seconds:null;
   const subtitle=text(item.episode_title)||text(item.subtitle)||text(item.sub_title);
   if(!normalized(title)||/https?:\/\/|[?&](?:username|password|token)=/i.test(title))return null;
-  return {folder,title,channel,start,duration,subtitle};
+  return {folder,title,channel,start,duration,subtitle,rawStart:text(item.start_time)};
 }
 const queryKey=q=>JSON.stringify([q.folder,q.title,q.channel,q.start,q.duration,q.subtitle]);
 function timeMatches(q,p){
@@ -192,7 +206,7 @@ async function nativeQueries(source,password,nativeFetch){
     return map;
   }finally{if(token)try{const r=await call('/auth/logout',{method:'POST'});await r.body?.cancel()}catch{}}
 }
-export function createMetadataResolver({source,password,epgUrl='',tvmaze=true,nativeFetch=fetch,metadataFetch=fetch,log=()=>{},now=Date.now}){
+export function createMetadataResolver({source,password,epgUrl='',tvmaze=true,episodeNaming=true,includeStartTime=false,timeZone=process.env.TZ||'UTC',nativeFetch=fetch,metadataFetch=fetch,log=()=>{},now=Date.now}){
   let guideCache=new Map(), guideAt=-Infinity, guideSuccess=false, mazeBackoff=0;
   const mazeCache=new Map();
   async function maze(q,subtitle,budget){
@@ -242,6 +256,7 @@ export function createMetadataResolver({source,password,epgUrl='',tvmaze=true,na
           if(!response.ok){await response.body?.cancel().catch(()=>{});throw Error('Guide unavailable')}
           guideCache=await parseGuide(response.body,[...rows.values()]);
           guideSuccess=true;
+          log('XMLTV programme guide downloaded successfully; '+guideCache.size+' recording broadcast match(es).');
         }catch{log('XMLTV programme guide unavailable or unsupported; using other metadata or existing filenames.')}
       })();
       await guidePromise;
@@ -249,13 +264,18 @@ export function createMetadataResolver({source,password,epgUrl='',tvmaze=true,na
     return async folder=>{
       const rows=await queries(),q=rows.get(folder);
       if(!q)return null;
-      await guide(rows);
-      // A successful previous cache can still describe past broadcasts, but
-      // never use a match for a different recording identity or time.
-      const match=guideCache.get(queryKey(q));
-      if(match?.number)return {title:q.title,...match.number,source:'XMLTV'};
-      const subtitle=match?.subtitle||q.subtitle;
-      return maze(q,subtitle,budget);
+      const startLabel=includeStartTime?filenameStartTime(q.rawStart,timeZone):'';
+      let result=null;
+      if(episodeNaming){
+        await guide(rows);
+        // A previous cache can describe past broadcasts, but never use one
+        // for a different recording identity or time.
+        const match=guideCache.get(queryKey(q));
+        if(match?.number)result={title:q.title,...match.number,source:'XMLTV'};
+        else result=await maze(q,match?.subtitle||q.subtitle,budget);
+      }
+      if(result)return startLabel?{...result,startLabel}:result;
+      return startLabel?{title:q.title,startLabel,source:'UHF'}:null;
     };
   };
 }

@@ -47,6 +47,13 @@ test('management requires UHF authentication and explicit confirmation, retains 
   assert.equal((await request({action:'delete_all',id:row.id})).status,400);
   assert.equal((await request({action:'delete_all',id:'invalid',confirmed:true})).status,404);
   assert.equal(deleted,false);
+  assert.equal((await request({action:'acknowledge',id:row.id})).status,400);
+  assert.equal((await request({action:'acknowledge',id:row.id,confirmed:true})).status,200);
+  assert.equal((await fs.readdir(target)).length,4);
+  assert.equal((await request()).status,200);
+  assert.equal((await (await request()).json()).recordings[0].suppressed,true);
+  assert.ok(await fs.stat(playlist));assert.equal(deleted,false);
+  assert.equal((await request({action:'restore',id:row.id,confirmed:true})).status,200);
   assert.equal((await request({action:'delete_exports',id:row.id,confirmed:true})).status,200);
   assert.deepEqual(await fs.readdir(target),['unrelated.mp4']);
   assert.ok(await fs.stat(playlist));assert.equal(deleted,false);
@@ -60,4 +67,33 @@ test('management requires UHF authentication and explicit confirmation, retains 
   assert.equal((await request({action:'delete_all',id:row.id,confirmed:true})).status,200);
   assert.equal(deleted,true);
   assert.deepEqual(await fs.readdir(target),['unrelated.mp4']);
+});
+
+
+test('acknowledge clears an actual failed job and persists skip without conversion or media deletion',async t=>{
+  const root=await fs.mkdtemp(path.join(tmpdir(),'uhf-ack-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'),target=path.join(root,'target'),folder=path.join(source,'Programme');
+  await fs.mkdir(folder,{recursive:true});await fs.mkdir(target);
+  const playlist=path.join(folder,'index.m3u8');
+  await fs.writeFile(playlist,'#EXTM3U\n#EXTINF:2,\nsegment.ts\n#EXT-X-ENDLIST\n');
+  await fs.writeFile(path.join(folder,'segment.ts'),'test');
+  const fallback=exportName('Programme','ts');await fs.writeFile(path.join(target,fallback),'existing TS');
+  const opts={source,target,format:'mp4',suppressionPath:path.join(root,'suppressed.json'),spawnProcess:()=>{throw Error('must not spawn FFmpeg')}};
+  const exporter=createPlexExporter(opts);
+  await exporter.scan();
+  assert.equal(exporter.snapshot().plex_export_failed,1);
+  const row={id:'programme',file_path:playlist,title:'Programme'};
+  assert.equal((await exporter.manage([row],{action:'acknowledge',id:row.id})).status,200);
+  assert.equal(exporter.snapshot().plex_export_failed,0);
+  assert.equal(exporter.snapshot().plex_export_status,'idle');
+  assert.equal(exporter.snapshot().plex_export_last_error,null);
+  const restart=createPlexExporter(opts);
+  await restart.scan(true);
+  assert.equal(restart.snapshot().plex_export_failed,0);
+  assert.deepEqual(await fs.readdir(target),[fallback]);
+  assert.equal(await fs.readFile(path.join(target,fallback),'utf8'),'existing TS');
+  assert.ok(await fs.stat(playlist));
+  await restart.manage([row],{action:'restore',id:row.id});
+  await restart.scan(true);assert.equal(restart.snapshot().plex_export_failed,1);
 });

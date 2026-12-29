@@ -120,7 +120,7 @@ not separate collapsible sections.
 When automatic or manual Plex export is configured, open UHF Server through
 Home Assistant Ingress and follow **Manage Plex recordings** at the bottom of
 the UHF page. Sign in to UHF as usual (automatic sign-in also works).
-This shows completed HLS recordings and their recognized TS, MP4 and MKV
+This shows completed HLS and native single-file recordings with the original folder name, start time, duration and recognized TS, MP4 and MKV
 exports in the configured export folder.
 
 - **Delete Plex copies**: confirm removal of the listed copies, keeping the
@@ -129,6 +129,7 @@ exports in the configured export folder.
 - **Delete original and Plex copies**: confirm permanent removal of both.
   The original is deleted through the authenticated UHF API. If UHF cannot
   remove it, refresh and check what remains; export suppression is retained.
+- **Acknowledge / stop retrying**: clears that recording’s conversion failure and pauses automatic and manual retries without deleting the UHF original or any exported files. The acknowledgement survives restarts. Other errors remain visible.
 - **Allow re-export**: clear the suppression to permit export on a subsequent
   scan. The existing conversion settings and cutoff still apply.
 
@@ -176,13 +177,13 @@ broadcast repeats. TVmaze data attribution: [TVmaze](https://www.tvmaze.com/)
 
 Example (illustrative episode number):
 
-- Matched: `Gold Rush - S11E06 [32cd6416c2].mkv`
-- Unmatched: `Gold Rush 2026.12.26 [32cd6416c2].mkv`
+- Matched: `Gold Rush - S11E06 (2026.12.26 17-58) [32cd6416c2].mkv`
+- Unmatched: `Gold Rush 2026.12.26 17-58 [32cd6416c2].mkv`
 
 The S/E marker is intentionally outside brackets for Plex matching. Files stay
 in the existing export directory; Plex recommends series and season folders
 for optimal TV library matching, but this release does not reorganize your
-library. Previously exported files and originals are not renamed. Confirmed
+library. Previously exported files and originals are not renamed. New files include the start date and time even if episode naming is disabled, when UHF provides a usable start timestamp. The add-on uses its configured TZ environment (UTC if absent) for qualified timestamps and preserves UHF’s clock text for naive timestamps without guessing an offset. If no usable start time is available, the older date-based fallback remains. Confirmed
 names are remembered across restarts and format changes even if metadata is
 later disabled, and recording management recognizes both naming styles.
 

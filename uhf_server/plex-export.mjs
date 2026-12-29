@@ -231,16 +231,19 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
   if (recoveryPolicy !== 'strict') { assertSeparate(source, reviewDir); assertSeparate(target, reviewDir); }
   let active = false, stopped = false, inventoryActive = false, managementActive = false, child, copyAbort;
   const fallbackAttempts = new Map();
+  const reportedFailures = new Map();
+  let scanFailure = false;
   const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending', plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_last_error: null, plex_export_last_error_file: null, plex_export_retrying: false, plex_export_stage: null };
   const exists = async file => {
     try { await regular(file); return true; }
     catch (e) { if (e.code === 'ENOENT') return false; throw e; }
   };
-  function failed(error, filename = null) {
+  function failed(error, filename = null, key = null, quiet = false) {
     const reason = safeFailure(error);
     state.plex_export_last_error = reason;
     state.plex_export_last_error_file = filename;
-    log('Plex export deferred/failed: ' + (filename || 'scan') + ' (' + reason + ')');
+    if(key)reportedFailures.set(key,{filename,reason});else scanFailure=true;
+    if(!quiet)log('Plex export deferred/failed: ' + (filename || 'scan') + ' (' + reason + ')');
   }
   async function remux(input, output, duration, generateTimestamps = false, retryReason = null, inputFormat = 'mpegts', directDtsRepair = false) {
     const allowDtsCorrection = !directDtsRepair && generateTimestamps && retryReason?.includes('non-monotonic or invalid DTS');
@@ -508,12 +511,12 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     await fs.link(temp,name).catch(async e => { if (e.code !== 'EEXIST') throw e; await regular(name); });
     return name;
   }
-  // Persist only a confirmed episode stem before publishing anything, so
+  // Persist a confirmed episode or recording-start stem before publishing, so
   // restarts, changed guide data, format switches and deletion all use it.
   const stemFile = key => path.join(namingDirectory,hash(key)+'.json');
   function validStem(key,value) {
     return typeof value==='string' && Buffer.byteLength(value)<=230 &&
-      /^[\p{L}\p{N} .()-]+ - S\d{2,3}E\d{2,4} \[[a-f0-9]{10}\]$/u.test(value) &&
+      /^[\p{L}\p{N} .()-]+(?: - S\d{2,3}E\d{2,4}(?: \(\d{4}\.\d{2}\.\d{2} \d{2}-\d{2}\))?| \d{4}\.\d{2}\.\d{2} \d{2}-\d{2}) \[[a-f0-9]{10}\]$/u.test(value) &&
       value.endsWith(' ['+hash(key).slice(0,10)+']');
   }
   async function savedStem(key) {
@@ -527,10 +530,13 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     }catch(e){if(e.code==='ENOENT')return null;throw e;}
   }
   async function saveStem(key,match) {
-    if(!namingDirectory||!match||typeof match.title!=='string'||!Number.isInteger(match.season)||match.season<0||match.season>999||!Number.isInteger(match.number)||match.number<1||match.number>9999)return null;
+    if(!namingDirectory||!match||typeof match.title!=='string')return null;
+    const episode=Number.isInteger(match.season)&&match.season>=0&&match.season<=999&&Number.isInteger(match.number)&&match.number>=1&&match.number<=9999;
+    const start=typeof match.startLabel==='string'&&/^\d{4}\.\d{2}\.\d{2} \d{2}-\d{2}$/.test(match.startLabel)?match.startLabel:'';
+    if(!episode&&!start)return null;
     const title=Array.from(match.title.normalize('NFKC').replace(/[^\p{L}\p{N} .()-]/gu,' ').replace(/\s+/g,' ').trim().replace(/^\.+|\.+$/g,'')).slice(0,42).join('').trim();
     if(!title)return null;
-    const stem=title+' - S'+String(match.season).padStart(2,'0')+'E'+String(match.number).padStart(2,'0')+' ['+hash(key).slice(0,10)+']';
+    const stem=title+(episode?' - S'+String(match.season).padStart(2,'0')+'E'+String(match.number).padStart(2,'0')+(start?' ('+start+')':''):' '+start)+' ['+hash(key).slice(0,10)+']';
     if(!validStem(key,stem))return null;
     const file=stemFile(key),tmp=file+'.'+randomUUID()+'.partial';
     try {
@@ -577,7 +583,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     for(const item of recordings){
       if(!item||!['string','number'].includes(typeof item.id)||!String(item.id)||String(item.id).length>256||typeof item.file_path!=='string')continue;
       const playlist=path.resolve(source,item.file_path),folder=path.dirname(playlist);
-      if(path.dirname(folder)!==source||path.basename(playlist)!=='index.m3u8'||path.basename(folder).startsWith('.'))continue;
+      if(path.dirname(folder)!==source||!['index.m3u8','index.ts'].includes(path.basename(playlist))||path.basename(folder).startsWith('.'))continue;
       try{
         const original=await completedPlaylist(folder);
         if(!original)continue;
@@ -589,7 +595,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
             exports.push({name,format:fmt,size_mib:Math.round(stat.size/1048576*10)/10});
           }catch(e){if(e.code!=='ENOENT')throw e;}
         }
-        found.push({id:String(item.id),key,title:safeText(item.title)||safeText(item.name)||key.replace(/_/g,' '),channel:safeText(item.channel_name)||safeText(item.channel?.name)||safeText(item.channel),start_time:safeText(item.start_time),duration_seconds:Number.isFinite(item.duration_seconds)?item.duration_seconds:null,original:true,exports,suppressed:suppressed.has(key)});
+        found.push({id:String(item.id),key,recording_name:safeText(key),title:safeText(item.title)||safeText(item.name)||key.replace(/_/g,' '),channel:safeText(item.channel_name)||safeText(item.channel?.name)||safeText(item.channel),start_time:safeText(item.start_time),duration_seconds:Number.isFinite(item.duration_seconds)?item.duration_seconds:null,original:true,exports,suppressed:suppressed.has(key)});
       }catch{ /* omit unsafe or missing recordings */ }
     }
     const ids=new Map(),keys=new Map();
@@ -603,7 +609,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       const rows=await managedRecordings(recordings,entries);
       return {status:200,recordings:rows.map(({key,...rest})=>rest),busy:active||managementActive};
     }
-    if(!['delete_exports','delete_all','restore'].includes(action)||typeof id!=='string')return {status:400,error:'Invalid management action'};
+    if(!['delete_exports','delete_all','restore','acknowledge'].includes(action)||typeof id!=='string')return {status:400,error:'Invalid management action'};
     if(active||managementActive)return {status:409,error:'An export or management action is running. Try again shortly.'};
     managementActive=true;
     try{
@@ -617,6 +623,14 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       }
       // Persist before unlinking anything, including when UHF deletion fails.
       suppressed.add(row.key);await writeSuppressions(suppressed);
+      if(action==='acknowledge'){
+        // Acknowledge without starting a scan, calling FFmpeg or changing media.
+        if(reportedFailures.delete(row.key)&&!scanFailure){
+          const remaining=[...reportedFailures.values()].at(-1);
+          Object.assign(state,{plex_export_failed:reportedFailures.size,plex_export_status:remaining?'error':'idle',plex_export_last_error:remaining?.reason??null,plex_export_last_error_file:remaining?.filename??null});
+        }
+        return {status:200,message:'Conversion acknowledged. All existing files retained; automatic and manual retries paused for this recording.'};
+      }
       let removed=0;
       for(const entry of row.exports){
         const file=path.join(target,entry.name);
@@ -634,6 +648,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
   async function scan(manualRequest = false) {
     if (active || managementActive || stopped) return;
     active = true;
+    reportedFailures.clear();scanFailure=false;
     Object.assign(state, { plex_export_status: 'scanning', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0 });
     try {
       // Resolve again in case a storage mount has changed.
@@ -659,7 +674,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
               const match=await lookupMetadata(folder);
               if(stopped)return;
               stem=await saveStem(entry.name,match);
-              if(stem){name=stem+'.'+format;final=path.join(target,name);log('Confirmed programme metadata ('+match.source+'): '+name);}
+              if(stem){name=stem+'.'+format;final=path.join(target,name);log((match.source==='UHF'?'Recording start time used (no confirmed episode): ':'Confirmed programme metadata ('+match.source+'): ')+name);}
             }catch{log('Episode naming unavailable; using the existing recording filename.');}
             if(await exists(final)){state.plex_export_completed++;continue;}
           }
@@ -667,13 +682,13 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
             state.plex_export_failed++;
             const error = new Error('Native TS unavailable');
             error.exportReason = 'No completed native index.ts for this recording; use the UHF Library single-file download for older recordings';
-            failed(error,name);
+            failed(error,name,entry.name);
             continue;
           }
           const fallbackName = stem?stem+'.ts':exportName(entry.name,'ts'), fallbackFinal = path.join(target,fallbackName);
           if (format !== 'ts' && tsFallback && !manualRequest && fallbackAttempts.get(name)?.fingerprint === recording.fingerprint && await exists(fallbackFinal)) {
             state.plex_export_failed++;
-            failed({exportReason:fallbackAttempts.get(name).reason},name);
+            failed({exportReason:fallbackAttempts.get(name).reason},name,entry.name,true);
             continue;
           }
           if (format !== 'ts' && recoveryPolicy !== 'strict' && !manualRequest && !tsFallback) {
@@ -685,12 +700,12 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
               state.plex_export_failed++;
               const error = new Error('Review copy already saved');
               error.exportReason = 'Awaiting review: ' + path.join(reviewDir,name) + '; not added to Plex';
-              failed(error,name);
+              failed(error,name,entry.name);
               continue;
             }
           }
           jobs.push({ folder, name, final, recording, fallbackName, fallbackFinal });
-        } catch (error) { state.plex_export_failed++; failed(error, exportName(entry.name, format)); }
+        } catch (error) { state.plex_export_failed++; failed(error, exportName(entry.name, format),entry.name); }
       }
       state.plex_export_pending = jobs.length;
       for (const job of jobs) {
@@ -820,7 +835,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           await refreshLibrary();
           log('Plex export completed: ' + job.name + (acceptedWarnings ? ' (best effort; review playback: ' + acceptedWarnings + ')' : ''));
         } catch (e) {
-          if (!stopped) { state.plex_export_failed++; if (state.plex_export_retrying) log('Plex export timestamp retry unsuccessful: ' + job.name); failed(e, job.name); }
+          if (!stopped) { state.plex_export_failed++; if (state.plex_export_retrying) log('Plex export timestamp retry unsuccessful: ' + job.name); failed(e, job.name,path.basename(job.folder)); }
         } finally {
           await fs.unlink(temp).catch(() => {});
           if (staged !== temp) await fs.unlink(staged).catch(() => {});

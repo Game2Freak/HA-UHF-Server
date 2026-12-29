@@ -37,8 +37,8 @@ async function request(body){
 }
 function action(row,label,kind,description,busy){
   const b=el('button',label);b.disabled=busy||working;
-  if(kind!=='restore')b.className='danger';
-  b.onclick=()=>{pending={id:row.id,action:kind,confirmed:true};byId('question').textContent=row.title+': '+description;dialog.showModal();};
+  if(kind.startsWith('delete'))b.className='danger';
+  b.onclick=()=>{pending={id:row.id,action:kind,confirmed:true};byId('question').textContent=row.title+' ('+(row.recording_name||row.id)+'): '+description;dialog.showModal();};
   return b;
 }
 async function load(message=''){
@@ -48,14 +48,15 @@ async function load(message=''){
     status.textContent=message||(data.busy?'Conversion running. Refresh when it finishes.':data.recordings.length+' completed recording(s)');
     for(const row of data.recordings){
       const card=el('article','');card.className='record';
-      card.append(el('h2',row.title),el('p',[row.channel,row.start_time?new Date(row.start_time).toLocaleString():null].filter(Boolean).join(' · ')));
+      card.append(el('h2',row.title),el('p',[row.channel,row.start_time?new Date(row.start_time).toLocaleString():null,row.duration_seconds?Math.round(row.duration_seconds/60)+' min':null].filter(Boolean).join(' · ')),el('p',row.recording_name||''));
       if(row.exports.length){const ul=el('ul','');for(const f of row.exports)ul.append(el('li',f.name+' ('+f.size_mib+' MiB)'));card.append(ul)}
       else card.append(el('p','No recognized Plex exports.'));
-      if(row.suppressed)card.append(el('p','Automatic re-export is disabled for this recording.'));
+      if(row.suppressed)card.append(el('p','Export and retry are paused for this recording. Existing files are retained unless deleted.'));
       const actions=el('div','');actions.className='actions';
       if(row.exports.length)actions.append(action(row,'Delete Plex copies','delete_exports','Delete the listed Plex files, keep the UHF original and prevent automatic re-export?',data.busy));
       actions.append(action(row,'Delete original and Plex copies','delete_all','Permanently delete the original UHF recording and the listed Plex files? This cannot be undone.',data.busy));
       if(row.suppressed)actions.append(action(row,'Allow re-export','restore','Allow this recording to be exported again?',data.busy));
+      else actions.append(action(row,'Acknowledge / stop retrying','acknowledge','Clear its conversion failure and stop retrying? All original and exported files will be kept.',data.busy));
       card.append(actions);list.append(card);
     }
   }catch(e){status.textContent=message?message+' '+e.message:e.message}
@@ -83,7 +84,7 @@ export function createRecordingManagement({exporter,upstreamPort=8000,nativeFetc
     if(req.method==='POST'){
       if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))return json(res,415,{error:'JSON required'});
       try{input=await boundedJson(req,4096)}catch{return json(res,400,{error:'Invalid request'})}
-      if(!input||input.confirmed!==true||!['delete_exports','delete_all','restore'].includes(input.action)||typeof input.id!=='string'||!input.id.length||input.id.length>256)return json(res,400,{error:'Explicit confirmation and a valid recording ID are required.'});
+      if(!input||input.confirmed!==true||!['delete_exports','delete_all','restore','acknowledge'].includes(input.action)||typeof input.id!=='string'||!input.id.length||input.id.length>256)return json(res,400,{error:'Explicit confirmation and a valid recording ID are required.'});
     }
     try{
       const opts={headers:{Authorization:authorization,Accept:'application/json'},redirect:'error',signal:AbortSignal.timeout(15000)};

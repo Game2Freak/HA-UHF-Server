@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.26 — recording times and acknowledge conversion failures
+- Include recording start date and time in new Plex export names, with or without confirmed season/episode metadata. Existing exports and original filenames remain unchanged.
+- Show original recording folder and duration on the management page. Acknowledge / stop retrying keeps all media, clears the recording’s failure and persists retry suppression until allowed again.
+- Stop repeatedly logging cached TS fallback failures during automatic scans. Log successful EPG downloads and matched broadcast counts without credentials.
+- Existing conversion engines and pinned upstream UHF Server 2.3.0 are unchanged.
+
 ## 0.1.25 — simpler EPG setup
 - Separate EPG server address, username and password configuration fields. The add-on constructs the XMLTV URL locally, safely encoding credentials.
 - Existing custom guide URLs remain supported when all three new fields are blank. Incomplete settings fall back to other metadata or existing filenames without stopping the add-on.
