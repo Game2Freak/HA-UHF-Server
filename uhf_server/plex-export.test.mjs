@@ -462,3 +462,39 @@ test('real MKVToolNix remuxes H264/AAC TS and retains both streams',{skip:!hasMk
   assert.deepEqual(codecs.sort(),['aac','h264']);
   execFileSync('ffmpeg',['-v','error','-xerror','-i',final,'-f','null','-']);
 });
+
+test('MP4 failure retries via validated temporary MKV without encoding and cleans up even on failure',async t=>{
+  const root=await fs.mkdtemp(path.join(tmpdir(),'uhf-mp4-via-mkv-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'),folder=path.join(source,'Programme');
+  await fs.mkdir(folder,{recursive:true});
+  const playlist=path.join(folder,'index.m3u8');
+  execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=25','-t','2','-c:v','mpeg2video','-g','25','-hls_time','1','-hls_list_size','0','-f','hls',playlist]);
+  const original=await completedPlaylist(folder);
+  for(const failFinal of [false,true]){
+    const target=path.join(root,'output-'+failFinal);await fs.mkdir(target);
+    const calls=[],logs=[];
+    const spy=(file,args,opts)=>{
+      calls.push([file,...args]);
+      if(file==='fixture-mkvmerge'){
+        return spawn('ffmpeg',['-v','error','-f','mpegts','-i',args[3],'-map','0:v','-map','0:a?','-c','copy','-f','matroska',args[2]],opts);
+      }
+      if(args.includes('mp4')){
+        assert.ok(args.includes('copy'));
+        if(args.includes('mpegts')||failFinal)return spawn(process.execPath,['-e','console.error("Non-monotonic DTS");process.exit(1)'],opts);
+      }
+      return spawn(file,args,opts);
+    };
+    const exporter=createPlexExporter({source,target,format:'mp4',mkvmergePath:'fixture-mkvmerge',...nativeFixture(playlist),spawnProcess:spy,log:x=>logs.push(x)});
+    await exporter.scan();
+    assert.equal(calls.filter(c=>c[0]==='fixture-mkvmerge').length,1);
+    assert.equal(calls.filter(c=>c[0]==='ffmpeg'&&c.includes('mp4')&&c.includes('matroska')).length,1,logs.join('\n'));
+    assert.deepEqual(await fs.readdir(target),[exportName('Programme',failFinal?'ts':'mp4')]);
+    if(failFinal)assert.match(exporter.snapshot().plex_export_last_error,/MKV intermediate:.*TS fallback saved/);
+    else{
+      assert.equal(exporter.snapshot().plex_export_failed,0,logs.join('\n'));
+      execFileSync('ffmpeg',['-v','error','-i',path.join(target,exportName('Programme','mp4')),'-f','null','-']);
+    }
+    assert.equal((await completedPlaylist(folder)).fingerprint,original.fingerprint);
+  }
+});

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
 
-export const ADDON_VERSION = '0.1.20';
+export const ADDON_VERSION = '0.1.21';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -309,7 +309,7 @@ async function main() {
     ...resources, recordings_directory: options.recordings_directory,
     commercial_detection: options.commercial_detection, single_file_recordings: options.single_file_recordings,
     ...diskData, ...files, ...(exporter?.snapshot() ?? { plex_export_enabled: options.plex_export, plex_export_manual_available: false, plex_export_status: exportStatus }) });
-  const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot, exportToken: options.plex_export_manual_token, requestExport: exporter ? () => stopping ? 'unavailable' : exporter.request() : undefined });
+  const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot, exportToken: options.plex_export_manual_token, requestExport: exporter ? () => stopping || !healthy ? 'unavailable' : exporter.request() : undefined });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(8099, '0.0.0.0', resolve); });
   const allowedUsers = resolveIngressUsers(options);
   const autoLogin = options.ingress_auto_login && options.server_password && allowedUsers.length
@@ -327,7 +327,14 @@ async function main() {
   });
   childAlive = true;
   startedAt = process.hrtime.bigint();
-  const check = async () => { healthy = await probe(); checked = true; };
+  const check = async () => {
+    const wasHealthy = healthy;
+    const ready = await probe();
+    if (stopping) return;
+    healthy = ready;
+    checked = true;
+    if (healthy && !wasHealthy && options.plex_export) void exporter?.scan();
+  };
   const refreshDisk = async () => {
     try { diskData = await getDisk(directory); diskOk = true; diskStatus = 'ok'; }
     catch { diskOk = false; diskData = {}; diskStatus = 'error'; log('Storage statistics unavailable. Check the storage mount.'); }
@@ -347,8 +354,8 @@ async function main() {
     finally { sampling = false; }
   };
   const timers = [setInterval(check, 10000), setInterval(refreshDisk, 30000),
-    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000), setInterval(() => { if (options.plex_export) void exporter?.scan(); else void exporter?.refreshLibrary(); }, options.scan_interval * 1000)];
-  void check(); void refreshDisk(); void refreshFiles(); void refreshResources(); if (options.plex_export) void exporter?.scan(); else void exporter?.refreshLibrary();
+    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000), setInterval(() => { if (options.plex_export) { if (healthy) void exporter?.scan(); } else void exporter?.refreshLibrary(); }, options.scan_interval * 1000)];
+  void check(); void refreshDisk(); void refreshFiles(); void refreshResources(); if (!options.plex_export) void exporter?.refreshLibrary();
   let stopTimer;
   function cleanup() { exporter?.stop(); timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); ingress.close(); }
   function stop() {

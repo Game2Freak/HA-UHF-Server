@@ -69,7 +69,7 @@ configuration:
     description: TS copies the native completed index.ts produced by UHF single-file recordings without FFmpeg or timestamp modifications. Enable UHF native single-file recordings for future recordings. Older completed segmented recordings automatically use the authenticated UHF Library single-file download. MKV and MP4 first obtain the same native TS, then use FFmpeg stream-copy and validate the resulting file without re-encoding. Requires space for two temporary files.
   plex_export_mkv_engine:
     name: MKV conversion engine
-    description: auto tries MKVToolNix first, then FFmpeg if unsuccessful. mkvtoolnix uses only MKVToolNix; ffmpeg uses only FFmpeg. Both remux without re-encoding. Applies only to MKV; MP4 continues to use FFmpeg. TS fallback remains available.
+    description: auto tries MKVToolNix first, then FFmpeg if unsuccessful. mkvtoolnix uses only MKVToolNix; ffmpeg uses only FFmpeg. Both remux without re-encoding. Applies to MKV output; MP4 uses FFmpeg and automatically tries a temporary MKV intermediate when direct MP4 conversion fails. TS fallback remains available.
   plex_export_ts_fallback:
     name: Keep TS if MP4 or MKV fails
     description: Automatically save the validated native TS in the Plex folder when remuxing or validation fails. Existing files are never overwritten; the manual button can retry the preferred format. The failed preferred format remains visible in diagnostics.

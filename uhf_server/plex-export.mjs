@@ -242,10 +242,10 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     state.plex_export_last_error_file = filename;
     log('Plex export deferred/failed: ' + (filename || 'scan') + ' (' + reason + ')');
   }
-  async function remux(input, output, duration, generateTimestamps = false, retryReason = null) {
+  async function remux(input, output, duration, generateTimestamps = false, retryReason = null, inputFormat = 'mpegts') {
     const allowDtsCorrection = generateTimestamps && retryReason?.includes('non-monotonic or invalid DTS');
     const args = ['-nostdin', '-v', allowDtsCorrection ? 'repeat+level+warning' : 'error', ...(allowDtsCorrection ? [] : ['-xerror']), '-n', '-progress', 'pipe:1', '-nostats', '-stats_period', '1', '-protocol_whitelist', 'file',
-      '-f', 'mpegts', ...(generateTimestamps ? ['-fflags', '+genpts'] : []), '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
+      '-f', inputFormat, ...(generateTimestamps ? ['-fflags', '+genpts'] : []), '-i', input, '-map', '0:v', '-map', '0:a?', '-c', 'copy',
       '-f', format === 'mkv' ? 'matroska' : 'mp4', output];
     await new Promise((resolve, reject) => {
       child = spawnProcess('ffmpeg', args, { stdio: ['ignore','pipe','pipe'] });
@@ -561,6 +561,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         if (stopped) break;
         const temp = path.join(target, '.uhf-export-' + randomUUID() + '.partial');
         const staged = format === 'ts' ? temp : path.join(target, '.uhf-export-' + randomUUID() + '.partial');
+        const intermediate = path.join(target, '.uhf-export-' + randomUUID() + '.partial');
         Object.assign(state, { plex_export_status: 'converting', plex_export_current_file: job.name, plex_export_stage:'preparing_ts', plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: job.recording.duration === null ? null : Math.round(job.recording.duration) });
         log('Plex export started: ' + job.name);
         try {
@@ -597,7 +598,10 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
               if(!usedMkvToolNix) {
               Object.assign(state,{plex_export_stage:'remuxing',plex_export_current_file:'FFmpeg — '+job.name,plex_export_progress_percent:null});
               try {
-                await retryTimestamps(
+                // For MP4, an intermediate MKV is a better second attempt
+                // than repeating the same TS timestamp repair.
+                if (format==='mp4' && mkvmergePath) await remux(staged,temp,job.recording.duration);
+                else await retryTimestamps(
                   (generate, reason) => remux(staged, temp, job.recording.duration, generate, reason),
                   async reason => {
                     if (stopped) throw new Error('Conversion stopped');
@@ -622,11 +626,43 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
               await verifyRemux(temp);
               }
             } catch (error) {
-              if (stopped || !tsFallback) throw error;
+              if (stopped) throw error;
+              let conversionError=error;
+              const initialReason=safeFailure(error);
+              if(format==='mp4' && mkvmergePath && !/storage full|permission denied|codec incompatible|atomic publication/i.test(initialReason)) {
+                try {
+                  await fs.unlink(temp).catch(e=>{if(e.code!=='ENOENT')throw e;});
+                  await assertUnchanged(job);
+                  const disk=await fs.statfs(target,{bigint:true});
+                  const stagedSize=(await regular(staged)).size;
+                  if(Number(disk.bavail*disk.bsize)<stagedSize*2.2+128*1024**2)throw new Error('Low export storage');
+                  Object.assign(state,{plex_export_stage:'remuxing',plex_export_current_file:'Preparing intermediate MKV — '+job.name,plex_export_progress_percent:null,plex_export_processed_seconds:null,plex_export_retrying:false});
+                  log('Plex export direct MP4 unsuccessful: '+job.name+' ('+initialReason+'); trying MKVToolNix intermediate');
+                  await remuxMkvToolNix(staged,intermediate);
+                  if(stopped)break;
+                  Object.assign(state,{plex_export_stage:'validating',plex_export_current_file:'Checking intermediate MKV — '+job.name,plex_export_progress_percent:null});
+                  await verifyRemux(intermediate);
+                  if(stopped)break;
+                  await assertUnchanged(job);
+                  Object.assign(state,{plex_export_stage:'remuxing',plex_export_current_file:'MKV to MP4 — '+job.name,plex_export_progress_percent:null,plex_export_processed_seconds:null});
+                  log('Plex export remuxing validated intermediate MKV to MP4: '+job.name);
+                  await remux(intermediate,temp,job.recording.duration,false,null,'matroska');
+                  if(stopped)break;
+                  Object.assign(state,{plex_export_stage:'validating',plex_export_current_file:'Checking MP4 — '+job.name,plex_export_progress_percent:null,plex_export_processed_seconds:null});
+                  await verifyRemux(temp);
+                  conversionError=null;
+                  acceptedWarnings=null;
+                  log('Plex export MP4 via MKV validated: '+job.name);
+                } catch(e) {
+                  conversionError=Object.assign(new Error('MP4 intermediate failed'),{exportReason:'Direct MP4: '+initialReason+'; MKV intermediate: '+safeFailure(e)});
+                }
+              }
+              if(conversionError) {
+              if(stopped || !tsFallback) throw conversionError;
               await assertUnchanged(job);
               // Keep the validated TS instead of publishing questionable remux output.
               // Existing files, including exports from a previous format selection, are never overwritten.
-              const reason = (mkvReason ? mkvReason+'; FFmpeg: ' : '')+safeFailure(error);
+              const reason = (mkvReason ? mkvReason+'; FFmpeg: ' : '')+safeFailure(conversionError);
               let alreadyPresent = false;
               try { await publish(staged,job.fallbackFinal); }
               catch (e) { if (e.code !== 'EEXIST') throw e; await regular(job.fallbackFinal); alreadyPresent = true; }
@@ -636,6 +672,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
               state.plex_export_last_file = job.fallbackName;
               await refreshLibrary();
               throw Object.assign(new Error('Remux failed; TS retained'),{exportReason:fallbackReason});
+              }
             }
           }
           if (stopped) break;
@@ -652,6 +689,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         } finally {
           await fs.unlink(temp).catch(() => {});
           if (staged !== temp) await fs.unlink(staged).catch(() => {});
+          await fs.unlink(intermediate).catch(() => {});
           state.plex_export_pending--;
           Object.assign(state, { plex_export_current_file: null, plex_export_stage:null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_retrying: false });
         }

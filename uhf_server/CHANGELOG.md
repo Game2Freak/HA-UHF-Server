@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.21 — MP4 via MKV recovery
+- When direct MP4 remux fails, try a temporary MKVToolNix intermediate and then FFmpeg MKV-to-MP4 stream-copy, with validation at both stages. No audio or video encoding; original TS fallback and files remain intact.
+- Check extra disk space before creating the intermediate. Clean up temporary files on completion or failure.
+- Wait for UHF health before starting automatic conversion to avoid a startup connection error. No HA package changes required.
+
 ## 0.1.20 — alternative MKV remux engine
 - Auto MKV mode tries MKVToolNix first and FFmpeg if it fails. Both stream-copy from the validated native TS; no video or audio encoding is added.
 - Configurable MKV engine, MKVToolNix progress, strict exit and packet checks, and existing TS fallback. MP4 remains FFmpeg.
