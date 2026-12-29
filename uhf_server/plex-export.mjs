@@ -144,6 +144,10 @@ export function summarizeRecoveryWarning(line) {
   const specific = [
     [/last message repeated/i, 'Repeated FFmpeg message (not individually classified)'],
     [/PES packet size mismatch/i, 'PES packet size mismatch'],
+    [/non.existing\s+(?:PPS|SPS|VPS)|(?:PPS|SPS|VPS).*not (?:available|found)/i, 'Missing video parameter set (PPS/SPS/VPS)'],
+    [/non.increasing.*(?:DTS|timestamp)|non.strictly.monotonic/i, 'Non-increasing media timestamps'],
+    [/non.interleaved/i, 'Non-interleaved media streams'],
+    [/decode_slice_header|no frame!|error while decoding/i, 'Video header or decoding problem'],
     [/packet corrupt|corrupt packet/i, 'Corrupt media packet'],
     [/continuity check failed|continuity counter/i, 'Transport stream continuity error'],
     [/non.monoton|invalid dts/i, 'Unrecognized DTS warning or error format'],
@@ -165,6 +169,42 @@ export function summarizeRecoveryWarning(line) {
   const kept = words.filter(word => vocabulary.has(word)).slice(0,18);
   return kept.length ? 'Unrecognized FFmpeg warning: ' + kept.join(' ') : 'Unrecognized FFmpeg warning (private text omitted)';
 }
+// Opt-in troubleshooting only: bounded local FFmpeg stderr, never API
+// responses or authentication requests. Redact obvious sensitive values.
+// Unusual media metadata can still be private; review before sharing.
+export function redactFFmpegDiagnostic(line) {
+  return line.replace(/[\x00-\x1f\x7f]/g,' ')
+    .replace(/\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S+/gi,'[URL redacted]')
+    .replace(/\b(?:Bearer|Basic)\s+[^\s,;]+/gi,'[authorization redacted]')
+    .replace(/\b(?:token|password|secret|api[_-]?key|authorization)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi,'[credential redacted]')
+    .replace(/["'][^"']*["']/g,'[quoted text redacted]')
+    .replace(/(?:[A-Za-z]:[\\/]|\/)[^\s,;\]]+/g,'[path redacted]')
+    .replace(/\b[0-9a-f]{24,}\b/gi,'[identifier redacted]')
+    .replace(/\b[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_.-]{12,}\b/g,'[token redacted]')
+    .trim().slice(0,360);
+}
+function diagnosticCollector(enabled) {
+  let pending='', lines=new Set();
+  const add=line=>{
+    const clean=redactFFmpegDiagnostic(line);
+    if(clean && lines.size<20) lines.add(clean);
+  };
+  return {
+    feed(chunk){
+      if(!enabled)return;
+      const split=(pending+chunk.toString()).split(/\r?\n/);
+      pending=split.pop();
+      for(const line of split)add(line);
+      if(pending.length>4096){add(pending.slice(0,4096));pending='';}
+    },
+    report(log,phase){
+      if(!enabled)return;
+      if(pending)add(pending);
+      for(const line of lines)log('Plex FFmpeg diagnostic ('+phase+'): '+line);
+      if(lines.size===20)log('Plex FFmpeg diagnostic ('+phase+'): further lines omitted');
+    }
+  };
+}
 // Allow exactly one stream-copy retry on timestamp failures only. A retry
 // must start with fresh temporary output and still pass all publication checks.
 export async function retryTimestamps(attempt, prepareRetry) {
@@ -183,7 +223,7 @@ function safeFailure(error) {
   const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export','Native TS file is incomplete or not MPEG-TS','Native TS copy size mismatch'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false }) {
   assertSeparate(source, target);
   if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
   const reviewDir = target + '-review';
@@ -209,6 +249,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     await new Promise((resolve, reject) => {
       child = spawnProcess('ffmpeg', args, { stdio: ['ignore','pipe','pipe'] });
       let progressBuffer = '', errorBuffer = '', reason = null;
+      const detail = diagnosticCollector(diagnostics);
       let warningBuffer = '', rejectedWarning = false, errorSeverity = false, correctionCount = 0;
       const warningReasons = new Set();
       function checkWarning(line) {
@@ -236,6 +277,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       });
       child.stderr.setEncoding('utf8');
       child.stderr.on('data', chunk => {
+        detail.feed(chunk);
         if (allowDtsCorrection) {
           warningBuffer += chunk;
           const lines = warningBuffer.split(/\r?\n/);
@@ -254,6 +296,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           if (allowDtsCorrection) log('Plex export timestamp correction accepted: ' + correctionCount + ' timestamp adjustment messages');
           return resolve();
         }
+        detail.report(log,generateTimestamps?'timestamp retry':'initial remux');
         if (code === 0 && rejectedWarning) {
           const error = new Error('FFmpeg recovery rejected');
           error.exportReason = 'Timestamp recovery rejected: ' + Array.from(warningReasons).join('; ') + '; original retained';
@@ -273,12 +316,15 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     await regular(output);
     await new Promise((resolve,reject) => {
       child = spawnProcess('ffmpeg', ['-nostdin','-v','error','-xerror','-protocol_whitelist','file','-i',output,'-map','0:v','-map','0:a?','-c','copy','-f','null','-'], {stdio:['ignore','ignore','pipe']});
-      let errors = false;
-      child.stderr.on('data', chunk => { if (chunk.toString().trim()) errors = true; });
+      let errors = false, errorBuffer = '';
+      const detail = diagnosticCollector(diagnostics);
+      child.stderr.on('data', chunk => { detail.feed(chunk); if (chunk.toString().trim()) errors = true; errorBuffer = (errorBuffer+chunk.toString()).slice(-8192); });
       child.once('error',reject);
       child.once('close',code => {
         if (code === 0 && !errors) return resolve();
-        reject(Object.assign(new Error('Remux verification failed'),{exportReason:'Converted file failed FFmpeg packet validation'}));
+        detail.report(log,'packet validation');
+        const reason=classifyFFmpegError(errorBuffer);
+        reject(Object.assign(new Error('Remux verification failed'),{exportReason:'Converted file failed FFmpeg packet validation'+(reason?': '+reason:'')}));
       });
     }).finally(()=>{child=undefined;});
   }

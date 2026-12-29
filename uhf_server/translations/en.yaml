@@ -70,6 +70,9 @@ configuration:
   plex_export_ts_fallback:
     name: Keep TS if MP4 or MKV fails
     description: Automatically save the validated native TS in the Plex folder when remuxing or validation fails. Existing files are never overwritten; the manual button can retry the preferred format. The failed preferred format remains visible in diagnostics.
+  plex_export_diagnostics:
+    name: Detailed Plex conversion diagnostics
+    description: Temporarily enable to log up to 20 distinct FFmpeg error or warning lines per failed remux, retry or validation. Obvious URLs, paths and credentials are redacted, but media metadata may still contain private information. Review logs before sharing and disable after troubleshooting. Does not change conversion safety or UHF logging level.
   plex_export_recovery_policy:
     name: Automatic conversion recovery policy
     description: >-

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.19 — actionable remux diagnostics
+- Recognize additional video-parameter and timestamp warning categories instead of vague fragments.
+- Optional detailed Plex conversion diagnostics log bounded, redacted local FFmpeg stderr for failed initial remux, timestamp retry and output validation; no authentication traffic is logged.
+- The existing strict checks and native TS fallback remain unchanged. No dashboard changes required.
+
 ## 0.1.18 — native TS-first MP4 and MKV
 - All formats now use the native UHF download or merged TS before optional FFmpeg stream-copy.
 - Validate remuxed packets before publication; optional automatic fallback retains the native TS if remux fails. Existing exports and recordings are never overwritten.

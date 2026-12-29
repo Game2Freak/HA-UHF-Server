@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
-import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError, retryTimestamps, isTimestampCorrection, summarizeRecoveryWarning } from './plex-export.mjs';
+import { completedPlaylist, createPlexExporter, exportName, assertSeparate, listExports, progressPercent, classifyFFmpegError, retryTimestamps, isTimestampCorrection, summarizeRecoveryWarning, redactFFmpegDiagnostic } from './plex-export.mjs';
 
 // Simulates the normal authenticated UHF download of finalized synthetic test
 // media; real exporters always use the native API or a merged index.ts.
@@ -231,6 +231,11 @@ test('level-prefixed warnings are classified, errors are rejected, and diagnosti
   assert.equal(isTimestampCorrection('[hls @ 0x123] [error] DTS 215600 < 216000 out of order'),false);
   assert.equal(isTimestampCorrection('[warning] Last message repeated 7 times'),false);
   assert.equal(summarizeRecoveryWarning('[mpegts @ 0x123] [warning] PES packet size mismatch'), 'PES packet size mismatch');
+  assert.equal(summarizeRecoveryWarning('[h264 @ 0x123] [warning] non-existing PPS 0 referenced'), 'Missing video parameter set (PPS/SPS/VPS)');
+  assert.equal(summarizeRecoveryWarning('Non-increasing DTS in stream 0'), 'Non-increasing media timestamps');
+  const detailed = redactFFmpegDiagnostic('[h264 @ 0x123] non-existing PPS 0 referenced https://example.invalid/private?token=TOPSECRET /media/private.ts password=secret123');
+  assert.match(detailed,/non-existing PPS 0 referenced/);
+  assert.ok(!/TOPSECRET|example.invalid|private.ts|secret123/.test(detailed));
   const value = summarizeRecoveryWarning('[warning] Error reading https://example.invalid/private?token=TOPSECRET /media/private.ts');
   assert.ok(!value.includes('TOPSECRET') && !value.includes('private') && !value.includes('example.invalid'));
 });
@@ -373,11 +378,11 @@ test('remux failure publishes validated native TS fallback once; manual scan ret
       const input=args[args.indexOf('-i')+1];
       assert.match(input,/\.partial$/);
       assert.ok(!args.includes(playlist));
-      if(fail)return spawn(process.execPath,['-e','console.error("unsupported codec");process.exit(1)'],opts);
+      if(fail)return spawn(process.execPath,['-e','console.error("unsupported codec https://private.invalid/?token=PRIVATESECRET");process.exit(1)'],opts);
     }
     return spawn(file,args,opts);
   };
-  const exporter=createPlexExporter({source,target,format:'mkv',manual:true,...nativeFixture(playlist),spawnProcess,log:x=>logs.push(x)});
+  const exporter=createPlexExporter({source,target,format:'mkv',manual:true,diagnostics:true,...nativeFixture(playlist),spawnProcess,log:x=>logs.push(x)});
   await exporter.scan();
   const fallback=path.join(target,exportName('Program','ts'));
   const original=await fs.readFile(fallback);
@@ -385,6 +390,8 @@ test('remux failure publishes validated native TS fallback once; manual scan ret
   assert.match(exporter.snapshot().plex_export_last_error,/TS fallback saved/);
   assert.equal(exporter.snapshot().plex_export_file_count,1);
   assert.equal(calls,1);
+  assert.ok(logs.some(line=>line.includes('Plex FFmpeg diagnostic (initial remux): unsupported codec')));
+  assert.ok(!logs.join(' ').includes('PRIVATESECRET'));
   await exporter.scan();
   assert.equal(calls,1,'automatic scan should not repeat a known fallback during this run');
   fail=false;
