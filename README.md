@@ -1,4 +1,4 @@
-# UHF Server for Home Assistant — v0.1.28
+# UHF Server for Home Assistant — v0.1.29
 
 Unofficial, local-build Home Assistant app/add-on for the official UHF DVR server by **Short Wavelength Applications Ltd**. Designed for Raspberry Pi 4 (8 GB) with 64-bit Home Assistant OS, also targets amd64. UHF is pinned to **2.3.0**. No MQTT, HACS, privileged mode, Docker socket or access to the Home Assistant configuration directory is needed by the add-on.
 

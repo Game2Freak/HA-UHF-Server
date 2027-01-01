@@ -8,5 +8,6 @@
 !recording-management.mjs
 
 !metadata.mjs
+!activity.mjs
 !vendor/
 !vendor/**

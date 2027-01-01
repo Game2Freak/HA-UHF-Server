@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.29 — Docker packaging hotfix
+- Include activity.mjs in the restricted Docker build context. Fixes Supervisor build failure when upgrading to 0.1.28.
+- Add a Docker COPY smoke test for the exact local build context on ARM64 and AMD64, before wrapper tests. No upstream image pull or redistribution is needed for this check.
+- All 0.1.28 functionality, settings and UHF Server 2.3.0 remain unchanged.
+
 ## 0.1.28 — recording activity, monitoring and diagnostics
 - Read-only authenticated DVR activity polling, counts, recent and upcoming lists, conservative duplicate warnings, explicit unknown/error states.
 - Persistent bounded recording-transition and conversion history, with quiet first-run seeding and duplicate outcome suppression.
