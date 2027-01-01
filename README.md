@@ -1,4 +1,4 @@
-# UHF Server for Home Assistant — v0.1.2
+# UHF Server for Home Assistant — v0.1.28
 
 Unofficial, local-build Home Assistant app/add-on for the official UHF DVR server by **Short Wavelength Applications Ltd**. Designed for Raspberry Pi 4 (8 GB) with 64-bit Home Assistant OS, also targets amd64. UHF is pinned to **2.3.0**. No MQTT, HACS, privileged mode, Docker socket or access to the Home Assistant configuration directory is needed by the add-on.
 
@@ -147,3 +147,30 @@ add-on version only after tests on amd64 and arm64 pass. Choose manual or
 automatic installation with Home Assistant's existing UHF Server Auto update
 switch. Use Home Assistant app-update backups to restore the prior version
 and app data if an update fails. See the [update and rollback instructions](uhf_server/DOCS.md#upstream-uhf-server-updates-and-rollback).
+
+
+## v0.1.28: activity monitoring and notification migration
+
+The add-on now monitors the authenticated UHF recording list once per minute while
+the server responds. This is read-only: no recordings, schedules or files are
+modified. Unknown upstream statuses remain unknown, and a failed or stale query
+does not report false zero counts. Potential duplicates are exact broadcast
+matches and are warnings only.
+
+**For existing installations:** after updating, back up your configuration.
+Verify that your existing `homeassistant: packages:` includes the directory
+containing the UHF packages. Replace only the existing
+`home_assistant/packages/uhf_server.yaml` and (if installed)
+`home_assistant/packages/uhf_plex_manual.yaml` files in that directory. Do not add
+a second copy; preserve your existing secrets, settings and entity IDs. Use
+Developer tools → YAML → Check configuration before restarting HA Core (not the
+UHF add-on). Wait for the monitor to report online. If it still shows unavailable,
+download **UHF diagnostics** from the authenticated Ingress page. An authorized
+request timestamp that remains empty suggests HA is not reaching the monitor;
+a recent rejected timestamp suggests a monitor-token mismatch. A healthy DVR
+can continue recording even if the HA monitoring package is missing or broken.
+
+New helpers are available in Settings → Devices & services → Helpers.
+See [activity monitoring and alerts](uhf_server/DOCS.md#recording-activity-monitoring-and-notifications)
+for the notification switches and diagnostic details. The existing media paths,
+passwords, tokens, conversion engines and upstream UHF version are unchanged.

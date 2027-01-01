@@ -223,7 +223,7 @@ function safeFailure(error) {
   const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export','Native TS file is incomplete or not MPEG-TS','Native TS copy size mismatch'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto", mp4MkvRecovery = false, suppressionPath = null, namingDirectory = null, metadataResolver = null }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto", mp4MkvRecovery = false, suppressionPath = null, namingDirectory = null, metadataResolver = null, onActivity = () => {} }) {
   assertSeparate(source, target);
   if (!['auto','ffmpeg','mkvtoolnix'].includes(mkvEngine)) throw new Error('Invalid MKV engine');
   if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
@@ -243,7 +243,10 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     state.plex_export_last_error = reason;
     state.plex_export_last_error_file = filename;
     if(key)reportedFailures.set(key,{filename,reason});else scanFailure=true;
-    if(!quiet)log('Plex export deferred/failed: ' + (filename || 'scan') + ' (' + reason + ')');
+    if(!quiet){
+      log('Plex export deferred/failed: ' + (filename || 'scan') + ' (' + reason + ')');
+      if(key)try{onActivity(/TS (?:fallback saved|retained)/i.test(reason)||/existing TS retained/i.test(reason)?'conversion_fallback':'conversion_failed',key+'|'+format,filename||'Recording');}catch{}
+    }
   }
   async function remux(input, output, duration, generateTimestamps = false, retryReason = null, inputFormat = 'mpegts', directDtsRepair = false) {
     const allowDtsCorrection = !directDtsRepair && generateTimestamps && retryReason?.includes('non-monotonic or invalid DTS');
@@ -832,6 +835,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           state.plex_export_progress_percent = 100;
           state.plex_export_completed++;
           state.plex_export_last_file = job.name;
+          try{onActivity('conversion_completed',path.basename(job.folder)+'|'+format,job.name);}catch{}
           await refreshLibrary();
           log('Plex export completed: ' + job.name + (acceptedWarnings ? ' (best effort; review playback: ' + acceptedWarnings + ')' : ''));
         } catch (e) {

@@ -152,3 +152,29 @@ for item in repeat['for_each']:
     assert env.from_string(branches[1]['sequence'][0]['data']['notification_id']).render(**context) == 'uhf_' + item['key']
 print(f'YAML and Jinja validated: {len(entities)} entities; online, empty, low-storage, offline and scan-error states.')
 
+
+new_attrs={**attrs,'recording_active_count':2,'recording_upcoming_count':3,'recording_completed_count':4,
+           'recording_failed_count':1,'recording_stopped_count':0,'recording_unknown_count':1,'recording_duplicate_count':1,
+           'recording_api_status':'ok','activity_history_status':'ok','activity_sequence':12}
+new_states,_=render('online',new_attrs)
+assert new_states['sensor.uhf_active_recording_count']=='2'
+assert new_states['binary_sensor.uhf_potential_duplicate_recordings']=='on'
+assert new_states['binary_sensor.uhf_recording_api_problem']=='off'
+offline,_=render('unavailable',{})
+assert offline['binary_sensor.uhf_monitoring_feed_problem']=='on'
+assert offline['binary_sensor.uhf_dvr_offline']=='unavailable'
+assert offline['sensor.uhf_active_recording_count']=='unavailable'
+active_bad,_=render('online',{**attrs,'recording_api_status':'error'})
+assert active_bad['binary_sensor.uhf_recording_api_problem']=='on'
+assert active_bad['sensor.uhf_active_recording_count']=='unavailable'
+for item in repeat['for_each']:
+    assert item['mute'] in entities
+    values={item['entity']:'on',item['latch']:'off',item['mute']:'on'}
+    assert on.render(repeat=SimpleNamespace(item=item),is_state=lambda e,v:values.get(e)==v,
+        states={item['entity']:SimpleNamespace(last_changed=0)},now=lambda:10000,as_timestamp=lambda v:v)=='False'
+activity_automation=next(a for a in package['automation'] if a['id']=='uhf_activity_notification_v1')
+titles=activity_automation['actions'][0]['variables']['titles']
+for kind in titles:
+    assert 'input_boolean.uhf_notify_'+kind in entities
+assert 'input_text.uhf_activity_cursor' in entities
+print('Activity reporting, independent monitor health, and notification helpers validated.')

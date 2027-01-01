@@ -372,6 +372,7 @@ test('remux failure publishes validated native TS fallback once; manual scan ret
   const playlist=path.join(folder,'index.m3u8');
   execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=160x120:rate=25','-t','2','-c:v','mpeg2video','-g','25','-hls_time','1','-hls_list_size','0','-f','hls',playlist]);
   let calls=0, logs=[], fail=true;
+  const activities=[];
   const spawnProcess=(file,args,opts)=>{
     calls++;
     if(args.includes('matroska')) {
@@ -382,18 +383,20 @@ test('remux failure publishes validated native TS fallback once; manual scan ret
     }
     return spawn(file,args,opts);
   };
-  const exporter=createPlexExporter({source,target,format:'mkv',manual:true,diagnostics:true,...nativeFixture(playlist),spawnProcess,log:x=>logs.push(x)});
+  const exporter=createPlexExporter({source,target,format:'mkv',manual:true,diagnostics:true,...nativeFixture(playlist),spawnProcess,log:x=>logs.push(x),onActivity:(...event)=>activities.push(event)});
   await exporter.scan();
   const fallback=path.join(target,exportName('Program','ts'));
   const original=await fs.readFile(fallback);
   assert.equal(exporter.snapshot().plex_export_failed,1);
   assert.match(exporter.snapshot().plex_export_last_error,/TS fallback saved/);
+  assert.deepEqual(activities.map(a=>a[0]),['conversion_fallback']);
   assert.equal(exporter.snapshot().plex_export_file_count,1);
   assert.equal(calls,1);
   assert.ok(logs.some(line=>line.includes('Plex FFmpeg diagnostic (initial remux): unsupported codec')));
   assert.ok(!logs.join(' ').includes('PRIVATESECRET'));
   await exporter.scan();
   assert.equal(calls,1,'automatic scan should not repeat a known fallback during this run');
+  assert.deepEqual(activities.map(a=>a[0]),['conversion_fallback']);
   fail=false;
   await exporter.scan(true);
   assert.equal(exporter.snapshot().plex_export_completed,1,logs.join('\n'));
@@ -401,6 +404,7 @@ test('remux failure publishes validated native TS fallback once; manual scan ret
   assert.equal(exporter.snapshot().plex_export_file_count,2);
   assert.deepEqual(await fs.readFile(fallback),original);
   assert.equal((await fs.readdir(target)).length,2);
+  assert.deepEqual(activities.map(a=>a[0]),['conversion_fallback','conversion_completed']);
   const target2=path.join(root,'no-fallback');await fs.mkdir(target2);
   fail=true;
   const disabled=createPlexExporter({source,target:target2,format:'mkv',tsFallback:false,...nativeFixture(playlist),spawnProcess});

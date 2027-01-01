@@ -232,3 +232,13 @@ test('auto-login named user list takes precedence, deduplicates and fails closed
   assert.deepEqual(resolveIngressUsers(validateOptions({...valid,ingress_auto_login_user_id:a,ingress_auto_login_users:[{name:'Invalid',user_id:'not-an-id'}]})),[]);
   assert.deepEqual(resolveIngressUsers(validateOptions(valid)),[]);
 });
+
+test('monitor request diagnostics observe only accepted and rejected status requests',async t=>{
+  const outcomes=[];
+  const port=await start(t,createMonitor({token:secret,getSnapshot:()=>({status:'online'}),onStatusRequest:value=>outcomes.push(value)}));
+  const base='http://127.0.0.1:'+port;
+  assert.equal((await fetch(base+'/health')).status,200);
+  assert.equal((await fetch(base+'/api/status',{headers:{'X-UHF-Monitor-Token':'incorrect'}})).status,401);
+  assert.equal((await fetch(base+'/api/status',{headers:{'X-UHF-Monitor-Token':secret}})).status,200);
+  assert.deepEqual(outcomes,[false,true]);
+});

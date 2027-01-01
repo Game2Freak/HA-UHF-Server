@@ -255,3 +255,70 @@ smoke tests cannot guarantee playback or every provider's recording
 compatibility. Test a short authorised recording and conversion on a quiet
 day. The wrapper does not acquire Docker socket access, Supervisor admin
 permissions or automatically restore databases.
+
+ 
+## Recording activity monitoring and notifications
+
+Version 0.1.28 adds read-only recording-list monitoring. A short, bounded,
+ordinary password-authenticated session against the loopback UHF API runs once
+per minute while UHF responds, and logs out afterwards. No program schedules
+are modified. Counts are based on explicit status fields (scheduled, recording,
+completed, failed, stopped, cancelled); unknown or unsupported values are
+not inferred from files or timestamps. Check the upstream UHF library when
+the unknown count is nonzero or the API is unavailable. After a failed or stale
+poll, recording counts and lists become unavailable, not zero. Duplicate
+warnings require matching title, channel, timezone-qualified start and duration
+on distinct IDs, and are only suggestions for manual review.
+
+The monitor preserves the existing API and attributes and adds active/upcoming/
+recent recording lists, counts, duplicate candidates, last successful API poll,
+a bounded activity journal and request timestamps. The journal stores at most
+100 events on the private add-on data volume; Home Assistant receives the most
+recent 20. It starts quietly on first install, then records observed transitions
+from scheduled/recording to completed, failed or stopped; very short recordings
+or transitions during downtime can be missed. Actual new conversion output,
+failure, and TS fallback are recorded separately from current scan counters.
+Repeated identical conversion results do not create repeated alerts. History
+survives a normal restart; storage failure is shown explicitly and a damaged
+journal is preserved rather than overwritten. Restoring an older add-on backup
+may also roll back the journal.
+
+In **Open Web UI** (authenticated admin Ingress), the **Download UHF diagnostics**
+link returns a shareable JSON report with version, health, storage, monitoring
+request timestamps, API and conversion status. It excludes recording names, IDs,
+paths, credentials, tokens, URLs, raw logs and guide/provider details. Review
+the report before sharing. A successful monitor timestamp shows that a request
+with the configured read-only token reached the wrapper; a rejected timestamp
+indicates a request without the correct token. No new LAN ports or Supervisor
+permissions are required.
+
+To enable the monitoring and notifications in Home Assistant, replace your
+existing UHF package files in their current location, preserving existing
+secrets and custom settings; do not add duplicates. Verify package inclusion
+and run Check configuration before restarting Core. The add-on does not edit the
+Home Assistant configuration. The existing server-problem entity remains for
+dashboard compatibility; alerts now distinguish an explicitly offline DVR,
+unavailable HA monitoring and a failing authenticated recording API.
+
+The existing phone notification action is used; enter the exact
+`notify.mobile_app_...` action from Developer Tools and test it. Existing
+problem alerts remain on by default; individual **UHF Mute ... alerts**
+helpers disable new alerts without changing other alerts. New recording
+completed/failed/stopped, conversion completed/failed/TS fallback, add-on update,
+and recovery notifications are opt-in **UHF Notify ...** helpers. Recovery is
+mobile-only, while the other selected events use the existing persistent and
+mobile notification script. The activity notification cursor is restored after
+a normal HA restart. The first observation seeds it without replaying the old
+journal; if more than 20 events occur while HA is disconnected, older events
+are available only in the add-on's bounded history. Do not reset the cursor
+unless intentionally troubleshooting. The general Plex job-error alert is
+separate and may duplicate an opted-in per-recording failure; use the general
+Plex mute helper to avoid that.
+
+**No changes to Premium Dark Lovelace are required to enable these helpers.**
+The additional entity IDs are available through Developer Tools → States for
+a later dashboard update. Start with a short recording while the update is
+being tested; verify a completed recording, exported file, notifications,
+fresh monitor timestamps and diagnostics. If the recording status field is not
+recognized by the pinned upstream API, keep using the official UHF library,
+and report the unknown count rather than relying on guessed status.

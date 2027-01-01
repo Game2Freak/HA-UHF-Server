@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.28 — recording activity, monitoring and diagnostics
+- Read-only authenticated DVR activity polling, counts, recent and upcoming lists, conservative duplicate warnings, explicit unknown/error states.
+- Persistent bounded recording-transition and conversion history, with quiet first-run seeding and duplicate outcome suppression.
+- Credential-free downloadable Ingress diagnostics and latest accepted/rejected monitoring request timestamps.
+- Updated HA packages distinguish DVR offline, monitoring feed unavailable and recording API errors; add per-type mute/opt-in notification helpers and a restored activity cursor. Replace existing packages after updating; secrets stay unchanged.
+- UHF 2.3.0 remains pinned. No changes to the recording, remux, authentication, port or deletion behavior. Real-device status mapping and notification testing required.
+
 ## 0.1.27 — tested upstream updates and rollback guide
 - Daily official UHF image version check, optional manual GitHub workflow dispatch, architecture-specific wrapper and authenticated API smoke tests before publishing a pinned update.
 - Choose manual or automatic installation with Home Assistant’s existing app update switch; document app-update backups and rollback from Home Assistant even when the UHF app cannot start.

@@ -9,8 +9,9 @@ import { createPlexExporter, assertSeparate } from './plex-export.mjs';
 import { createIngress } from './ingress.mjs';
 import { createRecordingManagement } from './recording-management.mjs';
 import { createMetadataResolver, buildEpgUrl } from './metadata.mjs';
+import { createActivity, diagnosticReport } from './activity.mjs';
 
-export const ADDON_VERSION = '0.1.27';
+export const ADDON_VERSION = '0.1.28';
 export const UHF_VERSION = '2.3.0'; // pinned Docker image, not a live version query
 const GIB = 1024 ** 3;
 const VIDEO_FILES = /\.(?:ts|m4s|mp4|mkv|webm|mov|aac|m4a|mpg|mpeg)$/i;
@@ -228,7 +229,7 @@ export function authorized(token, header) {
   return expected.length === provided.length && timingSafeEqual(expected, provided);
 }
 
-export function createMonitor({ token, getSnapshot, exportToken = '', requestExport }) {
+export function createMonitor({ token, getSnapshot, exportToken = '', requestExport, onStatusRequest = () => {} }) {
   const server = http.createServer((req, res) => {
     const send = (status, body) => {
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
@@ -247,7 +248,9 @@ export function createMonitor({ token, getSnapshot, exportToken = '', requestExp
       return send(online ? 200 : 503, { status: online ? 'online' : 'unavailable' });
     }
     if (req.url === '/api/status') {
-      if (!authorized(token, req.headers['x-uhf-monitor-token'])) return send(401, { error: 'Unauthorized' });
+      const allowed = authorized(token, req.headers['x-uhf-monitor-token']);
+      onStatusRequest(allowed);
+      if (!allowed) return send(401, { error: 'Unauthorized' });
       return send(200, getSnapshot());
     }
     send(404, { error: 'Not found' });
@@ -284,6 +287,8 @@ async function main() {
   const directory = await prepareDirectory(options.recordings_directory);
   await fs.mkdir('/data/uhf', { recursive: true, mode: 0o700 });
   const dbPath = '/data/uhf/db.json';
+  const activity = await createActivity({file:'/data/uhf/activity-history.json', password:options.server_password, log});
+  const monitoring = {enabled:Boolean(options.monitor_token),last_authorized_request:null,last_rejected_request:null};
   let exporter;
   let exportStatus = (options.plex_export || options.plex_export_manual_token) ? 'error' : 'disabled';
   if (options.plex_export || options.plex_export_manual_token) {
@@ -302,7 +307,7 @@ async function main() {
         catch{log('Invalid or incomplete XMLTV provider settings; using other metadata or existing filenames.');}
       }
       const metadataResolver=createMetadataResolver({source:directory,password:options.server_password,epgUrl,tvmaze:options.plex_metadata_tvmaze,episodeNaming:options.plex_metadata_enabled,includeStartTime:true,log});
-      exporter = createPlexExporter({ source: directory, target, format: options.plex_export_format, since, automatic: options.plex_export, manual: Boolean(options.plex_export_manual_token), recoveryPolicy: options.plex_export_recovery_policy, nativePassword: options.server_password, tsFallback: options.plex_export_ts_fallback, diagnostics: options.plex_export_diagnostics, mkvmergePath: '/usr/local/bin/uhf-ha-mkvmerge', mkvEngine: options.plex_export_mkv_engine, mp4MkvRecovery: options.plex_export_mp4_mkv_recovery, suppressionPath: '/data/uhf/plex-export-suppressed.json', namingDirectory, metadataResolver, log });
+      exporter = createPlexExporter({ source: directory, target, format: options.plex_export_format, since, automatic: options.plex_export, manual: Boolean(options.plex_export_manual_token), recoveryPolicy: options.plex_export_recovery_policy, nativePassword: options.server_password, tsFallback: options.plex_export_ts_fallback, diagnostics: options.plex_export_diagnostics, mkvmergePath: '/usr/local/bin/uhf-ha-mkvmerge', mkvEngine: options.plex_export_mkv_engine, mp4MkvRecovery: options.plex_export_mp4_mkv_recovery, suppressionPath: '/data/uhf/plex-export-suppressed.json', namingDirectory, metadataResolver, log, onActivity: activity.conversion });
       log('Plex export enabled: ' + target);
     } catch (e) { log('Plex export unavailable: ' + e.message); }
   }
@@ -318,15 +323,15 @@ async function main() {
     uptime_seconds: childAlive && startedAt !== null ? Math.floor(Number(process.hrtime.bigint() - startedAt) / 1e9) : null,
     ...resources, recordings_directory: options.recordings_directory,
     commercial_detection: options.commercial_detection, single_file_recordings: options.single_file_recordings,
-    ...diskData, ...files, ...(exporter?.snapshot() ?? { plex_export_enabled: options.plex_export, plex_export_manual_available: false, plex_export_status: exportStatus }) });
-  const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot, exportToken: options.plex_export_manual_token, requestExport: exporter ? () => stopping || !healthy ? 'unavailable' : exporter.request() : undefined });
+    ...diskData, ...files, ...activity.snapshot(healthy && childAlive && !stopping), monitor_last_authorized_request:monitoring.last_authorized_request, monitor_last_rejected_request:monitoring.last_rejected_request, ...(exporter?.snapshot() ?? { plex_export_enabled: options.plex_export, plex_export_manual_available: false, plex_export_status: exportStatus }) });
+  const server = createMonitor({ token: options.monitor_token, getSnapshot: snapshot, exportToken: options.plex_export_manual_token, requestExport: exporter ? () => stopping || !healthy ? 'unavailable' : exporter.request() : undefined, onStatusRequest: allowed => { monitoring[allowed?'last_authorized_request':'last_rejected_request']=iso(Date.now()); } });
   await new Promise((resolve, reject) => { server.once('error', reject); server.listen(8099, '0.0.0.0', resolve); });
   const allowedUsers = resolveIngressUsers(options);
   const autoLogin = options.ingress_auto_login && options.server_password && allowedUsers.length
     ? { userIds: allowedUsers, password: options.server_password } : null;
   if (options.ingress_auto_login && !autoLogin) log('Ingress auto-login unavailable: configure valid Home Assistant account IDs and keep the UHF password set. Manual sign-in remains available.');
   if (autoLogin) log('Ingress auto-login enabled for ' + allowedUsers.length + ' configured account(s).');
-  const ingress = createIngress({ autoLogin, log, recordingManagement: exporter && createRecordingManagement({exporter}) });
+  const ingress = createIngress({ autoLogin, log, recordingManagement: exporter && createRecordingManagement({exporter}), diagnostics: () => diagnosticReport(snapshot(),monitoring) });
   await new Promise((resolve, reject) => { ingress.once('error', reject); ingress.listen(8100, '0.0.0.0', resolve); });
   log('Home Assistant Ingress listening on private port 8100.');
   log(`UHF ${UHF_VERSION}; recordings: ${options.recordings_directory}; monitoring: ${os.hostname()}:8099`);
@@ -343,7 +348,10 @@ async function main() {
     if (stopping) return;
     healthy = ready;
     checked = true;
-    if (healthy && !wasHealthy && options.plex_export) void exporter?.scan();
+    if (healthy && !wasHealthy) {
+      if (options.plex_export) void exporter?.scan();
+      void activity.refresh();
+    }
   };
   const refreshDisk = async () => {
     try { diskData = await getDisk(directory); diskOk = true; diskStatus = 'ok'; }
@@ -364,10 +372,10 @@ async function main() {
     finally { sampling = false; }
   };
   const timers = [setInterval(check, 10000), setInterval(refreshDisk, 30000),
-    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000), setInterval(() => { if (options.plex_export) { if (healthy) void exporter?.scan(); } else void exporter?.refreshLibrary(); }, options.scan_interval * 1000)];
+    setInterval(refreshFiles, options.scan_interval * 1000), setInterval(refreshResources, 15000), setInterval(() => { if (healthy && !stopping) void activity.refresh(); }, 60000), setInterval(() => { if (options.plex_export) { if (healthy) void exporter?.scan(); } else void exporter?.refreshLibrary(); }, options.scan_interval * 1000)];
   void check(); void refreshDisk(); void refreshFiles(); void refreshResources(); if (!options.plex_export) void exporter?.refreshLibrary();
   let stopTimer;
-  function cleanup() { exporter?.stop(); timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); ingress.close(); }
+  function cleanup() { void activity.stop(); exporter?.stop(); timers.forEach(clearInterval); if (stopTimer) clearTimeout(stopTimer); server.close(); ingress.close(); }
   function stop() {
     if (stopping) return;
     stopping = true; healthy = false;
@@ -381,11 +389,12 @@ async function main() {
   }
   process.on('SIGTERM', stop); process.on('SIGINT', stop);
   child.once('error', () => { childAlive = false; cleanup(); log('Unable to launch the upstream UHF binary.'); process.exit(1); });
-  child.once('exit', (code, signal) => {
+  child.once('exit', async (code, signal) => {
     childAlive = false; cleanup();
     log(`UHF exited (${code ?? signal}).`);
     // End any surviving children in the upstream process group before the container exits.
     if (child.pid) { try { process.kill(-child.pid, 'SIGTERM'); } catch {} }
+    await Promise.race([activity.flush(),new Promise(resolve=>setTimeout(resolve,2000))]);
     process.exit(stopping ? 0 : (code || 1));
   });
 }

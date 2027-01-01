@@ -55,7 +55,7 @@ automation:
         id: recovered
     actions:
       - choose:
-          - conditions: "{{ trigger.id == 'failure' and is_state('input_boolean.uhf_plex_error_notified', 'off') }}"
+          - conditions: "{{ trigger.id == 'failure' and is_state('input_boolean.uhf_plex_error_notified', 'off') and not is_state('input_boolean.uhf_mute_plex_error', 'on') }}"
             sequence:
               - action: input_boolean.turn_on
                 target:

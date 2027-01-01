@@ -211,3 +211,21 @@ test('authorized Ingress HTML refreshes only the local module graph without cach
   const normal=await(await fetch(base+'/',{headers:ingressHeaders})).text();
   assert.ok(!normal.includes('uhf_ha_rev'));
 });
+
+test('diagnostics link and download are limited to trusted Ingress clients',async t=>{
+  const fake=http.createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/html'});res.end('<html><body>UHF</body></html>')});
+  const upstreamPort=await start(t,fake);
+  const diagnostics=()=>({report_version:1,status:'online'});
+  const denied=await start(t,createIngress({upstreamPort,diagnostics}));
+  assert.equal((await fetch('http://127.0.0.1:'+denied+'/__uhf_ha_diagnostics',{headers:ingressHeaders})).status,403);
+  const port=await start(t,createIngress({upstreamPort,allowedAddress:'127.0.0.1',diagnostics}));
+  const base='http://127.0.0.1:'+port;
+  assert.equal((await fetch(base+'/__uhf_ha_diagnostics')).status,400);
+  assert.equal((await fetch(base+'/__uhf_ha_diagnostics',{method:'POST',headers:ingressHeaders})).status,405);
+  const response=await fetch(base+'/__uhf_ha_diagnostics',{headers:ingressHeaders});
+  assert.equal(response.status,200);
+  assert.match(response.headers.get('content-disposition'),/attachment/);
+  assert.equal(response.headers.get('cache-control'),'no-store');
+  assert.deepEqual(await response.json(),diagnostics());
+  assert.match(await (await fetch(base+'/',{headers:ingressHeaders})).text(),/Download UHF diagnostics/);
+});

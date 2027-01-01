@@ -50,6 +50,27 @@ rest:
           - plex_export_last_error
           - plex_export_last_error_file
           - plex_export_retrying
+          - plex_export_stage
+          - monitor_last_authorized_request
+          - monitor_last_rejected_request
+          - recording_api_status
+          - recording_api_last_poll
+          - recording_api_last_success
+          - recording_api_error
+          - recording_active_count
+          - recording_upcoming_count
+          - recording_completed_count
+          - recording_failed_count
+          - recording_stopped_count
+          - recording_unknown_count
+          - recording_active
+          - recording_upcoming
+          - recording_recent
+          - recording_duplicate_count
+          - recording_duplicates
+          - activity_history_status
+          - activity_sequence
+          - activity_history
 
 template:
   - binary_sensor:
@@ -82,6 +103,25 @@ template:
           {{ is_state('sensor.uhf_monitor', 'online') and
              state_attr('sensor.uhf_monitor', 'scan_status') in ['ok', 'error'] }}
         state: "{{ state_attr('sensor.uhf_monitor', 'scan_status') == 'error' }}"
+      - name: UHF Monitoring Feed Problem
+        unique_id: uhf_addon_monitoring_feed_problem_v1
+        device_class: problem
+        state: "{{ not has_value('sensor.uhf_monitor') }}"
+      - name: UHF DVR Offline
+        unique_id: uhf_addon_dvr_offline_v1
+        device_class: problem
+        availability: "{{ states('sensor.uhf_monitor') in ['online', 'offline', 'starting', 'stopping'] }}"
+        state: "{{ is_state('sensor.uhf_monitor', 'offline') }}"
+      - name: UHF Recording API Problem
+        unique_id: uhf_addon_recording_api_problem_v1
+        device_class: problem
+        availability: "{{ is_state('sensor.uhf_monitor', 'online') and state_attr('sensor.uhf_monitor', 'recording_api_status') in ['ok','error'] }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_api_status') == 'error' }}"
+      - name: UHF Potential Duplicate Recordings
+        unique_id: uhf_addon_duplicate_recordings_v1
+        device_class: problem
+        availability: "{{ state_attr('sensor.uhf_monitor', 'recording_duplicate_count') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_duplicate_count') | int(0) > 0 }}"
     sensor:
       - name: UHF Recording Folders
         unique_id: uhf_addon_recording_folders_v1
@@ -190,6 +230,60 @@ template:
              and state_attr('sensor.uhf_monitor', 'last_recording_modified') != none }}
         state: "{{ state_attr('sensor.uhf_monitor', 'last_recording_modified') }}"
 
+      - name: UHF Active Recording Count
+        unique_id: uhf_addon_active_recording_count_v1
+        state_class: measurement
+        availability: "{{ state_attr('sensor.uhf_monitor', 'recording_active_count') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_active_count') }}"
+      - name: UHF Upcoming Recording Count
+        unique_id: uhf_addon_upcoming_recording_count_v1
+        state_class: measurement
+        availability: "{{ state_attr('sensor.uhf_monitor', 'recording_upcoming_count') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_upcoming_count') }}"
+      - name: UHF Completed Recording Count
+        unique_id: uhf_addon_completed_recording_count_v1
+        state_class: measurement
+        availability: "{{ state_attr('sensor.uhf_monitor', 'recording_completed_count') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_completed_count') }}"
+      - name: UHF Failed Recording Count
+        unique_id: uhf_addon_failed_recording_count_v1
+        state_class: measurement
+        availability: "{{ state_attr('sensor.uhf_monitor', 'recording_failed_count') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_failed_count') }}"
+      - name: UHF Stopped Recording Count
+        unique_id: uhf_addon_stopped_recording_count_v1
+        state_class: measurement
+        availability: "{{ state_attr('sensor.uhf_monitor', 'recording_stopped_count') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_stopped_count') }}"
+      - name: UHF Unknown Status Recording Count
+        unique_id: uhf_addon_unknown_recording_count_v1
+        state_class: measurement
+        availability: "{{ state_attr('sensor.uhf_monitor', 'recording_unknown_count') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_unknown_count') }}"
+      - name: UHF Potential Duplicate Recording Count
+        unique_id: uhf_addon_duplicate_recording_count_v1
+        state_class: measurement
+        availability: "{{ state_attr('sensor.uhf_monitor', 'recording_duplicate_count') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_duplicate_count') }}"
+      - name: UHF Recording API Status
+        unique_id: uhf_addon_recording_api_status_v1
+        availability: "{{ state_attr('sensor.uhf_monitor', 'recording_api_status') != none }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_api_status') }}"
+      - name: UHF Activity History Status
+        unique_id: uhf_addon_activity_history_status_v1
+        availability: "{{ state_attr('sensor.uhf_monitor', 'activity_history_status') != none }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'activity_history_status') }}"
+      - name: UHF Monitoring Last Request
+        unique_id: uhf_addon_monitor_last_request_v1
+        device_class: timestamp
+        availability: "{{ state_attr('sensor.uhf_monitor', 'monitor_last_authorized_request') != none }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'monitor_last_authorized_request') }}"
+      - name: UHF Recording API Last Success
+        unique_id: uhf_addon_recording_api_last_success_v1
+        device_class: timestamp
+        availability: "{{ state_attr('sensor.uhf_monitor', 'recording_api_last_success') != none }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'recording_api_last_success') }}"
+
 # Optional iOS/Android push: use your exact notify.mobile_app_... action name.
 # No initial value: Home Assistant restores the user's chosen action on restart.
 input_text:
@@ -197,6 +291,9 @@ input_text:
     name: UHF Mobile notification action
     icon: mdi:cellphone-message
     max: 100
+  uhf_activity_cursor:
+    name: UHF Activity notification cursor
+    max: 32
 
 # Restored latches prevent repeated pushes after HA restarts or manual dismissal.
 input_boolean:
@@ -208,6 +305,46 @@ input_boolean:
     name: UHF Disk access alert sent
   uhf_scan_alert_sent:
     name: UHF Scan alert sent
+  uhf_monitoring_alert_sent:
+    name: UHF Monitoring alert sent
+  uhf_api_alert_sent:
+    name: UHF Recording API alert sent
+  uhf_duplicate_alert_sent:
+    name: UHF Duplicate warning sent
+  uhf_update_alert_sent:
+    name: UHF Update alert sent
+  uhf_mute_server_alert:
+    name: UHF Mute server offline alerts
+  uhf_mute_monitoring_alert:
+    name: UHF Mute monitoring feed alerts
+  uhf_mute_storage_alert:
+    name: UHF Mute low storage alerts
+  uhf_mute_disk_alert:
+    name: UHF Mute storage access alerts
+  uhf_mute_scan_alert:
+    name: UHF Mute library scan alerts
+  uhf_mute_api_alert:
+    name: UHF Mute recording API alerts
+  uhf_mute_duplicate_alert:
+    name: UHF Mute duplicate warnings
+  uhf_mute_plex_error:
+    name: UHF Mute general Plex export error alerts
+  uhf_notify_recording_completed:
+    name: UHF Notify recording completed
+  uhf_notify_recording_failed:
+    name: UHF Notify recording failed
+  uhf_notify_recording_stopped:
+    name: UHF Notify recording stopped
+  uhf_notify_conversion_completed:
+    name: UHF Notify conversion completed
+  uhf_notify_conversion_failed:
+    name: UHF Notify conversion failed
+  uhf_notify_conversion_fallback:
+    name: UHF Notify TS fallback
+  uhf_notify_update:
+    name: UHF Notify update available
+  uhf_notify_recovery:
+    name: UHF Notify server or monitoring recovery
 
 script:
   uhf_send_alert:
@@ -264,26 +401,51 @@ automation:
       - repeat:
           for_each:
             - key: server
-              entity: binary_sensor.uhf_server_problem
+              entity: binary_sensor.uhf_dvr_offline
               latch: input_boolean.uhf_server_alert_sent
+              mute: input_boolean.uhf_mute_server_alert
               delay: 180
-              title: UHF Server offline or unreachable
-              message: UHF or its monitoring service has not reported online for at least 3 minutes. Check the add-on, monitor token, network and logs.
+              title: UHF Server offline
+              message: The monitoring feed reports the UHF DVR offline for at least 3 minutes. Check the add-on logs.
+            - key: monitoring
+              entity: binary_sensor.uhf_monitoring_feed_problem
+              latch: input_boolean.uhf_monitoring_alert_sent
+              mute: input_boolean.uhf_mute_monitoring_alert
+              delay: 180
+              title: UHF monitoring feed unavailable
+              message: Home Assistant cannot read UHF monitoring. The DVR may still be running. Check that the UHF package is loaded, its URL and token, and the Ingress diagnostic report.
+            - key: api
+              entity: binary_sensor.uhf_recording_api_problem
+              latch: input_boolean.uhf_api_alert_sent
+              mute: input_boolean.uhf_mute_api_alert
+              delay: 180
+              title: UHF recording API unavailable
+              message: UHF is responding but its authenticated recording list is unavailable. Check the diagnostic report.
+            - key: duplicate
+              entity: binary_sensor.uhf_potential_duplicate_recordings
+              latch: input_boolean.uhf_duplicate_alert_sent
+              mute: input_boolean.uhf_mute_duplicate_alert
+              delay: 60
+              title: Potential duplicate UHF recordings
+              message: Multiple UHF records have matching titles, channels, start times and durations. Review them in the UHF recording library. Nothing has been removed.
             - key: storage
               entity: binary_sensor.uhf_storage_low
               latch: input_boolean.uhf_storage_alert_sent
+              mute: input_boolean.uhf_mute_storage_alert
               delay: 300
               title: UHF recording storage is low
               message: The recording filesystem has been at least 90% full for 5 minutes. Free up space before scheduling more recordings.
             - key: disk
               entity: binary_sensor.uhf_storage_access_problem
               latch: input_boolean.uhf_disk_alert_sent
+              mute: input_boolean.uhf_mute_disk_alert
               delay: 180
               title: UHF recording storage unavailable
               message: UHF cannot read disk statistics. Check the recording drive or network storage mount.
             - key: scan
               entity: binary_sensor.uhf_library_scan_problem
               latch: input_boolean.uhf_scan_alert_sent
+              mute: input_boolean.uhf_mute_scan_alert
               delay: 180
               title: UHF recording library scan failed
               message: The recording-file scan failed. Check the storage and UHF add-on logs. This does not confirm that a recording failed.
@@ -294,6 +456,7 @@ automation:
                       value_template: >-
                         {{ is_state(repeat.item.entity, 'on')
                            and is_state(repeat.item.latch, 'off')
+                           and not is_state(repeat.item.mute, 'on')
                            and as_timestamp(now()) - as_timestamp(states[repeat.item.entity].last_changed) >= repeat.item.delay }}
                   sequence:
                     - action: script.uhf_send_alert
@@ -319,3 +482,125 @@ automation:
                       target:
                         entity_id: "{{ repeat.item.latch }}"
 
+
+  - id: uhf_activity_notification_v1
+    alias: UHF recording and conversion notifications
+    description: Consume the bounded activity journal once, with a restored cursor and opt-in notifications.
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: sensor.uhf_monitor
+        attribute: activity_sequence
+      - trigger: time_pattern
+        minutes: '/1'
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: template
+        value_template: >-
+          {{ is_state('sensor.uhf_monitor', 'online')
+             and state_attr('sensor.uhf_monitor', 'activity_history_status') == 'ok'
+             and state_attr('sensor.uhf_monitor', 'activity_sequence') is number }}
+    actions:
+      - variables:
+          latest: "{{ state_attr('sensor.uhf_monitor', 'activity_sequence') | int(0) }}"
+          cursor: "{{ states('input_text.uhf_activity_cursor') | int(-1) }}"
+          events: "{{ state_attr('sensor.uhf_monitor', 'activity_history') or [] }}"
+          titles:
+            recording_completed: UHF recording completed
+            recording_failed: UHF recording failed
+            recording_stopped: UHF recording stopped
+            conversion_completed: UHF Plex conversion completed
+            conversion_failed: UHF Plex conversion failed
+            conversion_fallback: UHF TS fallback retained
+      - choose:
+          - conditions: "{{ cursor < 0 or cursor > latest }}"
+            sequence:
+              - action: input_text.set_value
+                target:
+                  entity_id: input_text.uhf_activity_cursor
+                data:
+                  value: "{{ latest }}"
+        default:
+          - repeat:
+              for_each: "{{ events | selectattr('id','gt',cursor) | sort(attribute='id') | list }}"
+              sequence:
+                - if:
+                    - condition: template
+                      value_template: >-
+                        {{ repeat.item.kind in titles
+                           and is_state('input_boolean.uhf_notify_' ~ repeat.item.kind, 'on') }}
+                  then:
+                    - action: script.uhf_send_alert
+                      continue_on_error: true
+                      data:
+                        alert_id: "{{ 'uhf_activity_' ~ repeat.item.kind }}"
+                        alert_title: "{{ titles[repeat.item.kind] }}"
+                        alert_message: "{{ repeat.item.title }}"
+                - action: input_text.set_value
+                  target:
+                    entity_id: input_text.uhf_activity_cursor
+                  data:
+                    value: "{{ repeat.item.id }}"
+  - id: uhf_addon_update_notification_v1
+    alias: UHF add-on update notification
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: update.uhf_server_update
+      - trigger: time_pattern
+        minutes: '/1'
+    actions:
+      - choose:
+          - conditions: "{{ is_state('update.uhf_server_update','on') and is_state('input_boolean.uhf_notify_update','on') and is_state('input_boolean.uhf_update_alert_sent','off') }}"
+            sequence:
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.uhf_update_alert_sent
+              - action: script.uhf_send_alert
+                data:
+                  alert_id: uhf_update
+                  alert_title: UHF add-on update available
+                  alert_message: "{{ 'Version ' ~ state_attr('update.uhf_server_update','latest_version') ~ ' is available.' }}"
+          - conditions: "{{ is_state('update.uhf_server_update','off') and is_state('input_boolean.uhf_update_alert_sent','on') }}"
+            sequence:
+              - action: input_boolean.turn_off
+                target:
+                  entity_id: input_boolean.uhf_update_alert_sent
+              - action: persistent_notification.dismiss
+                data:
+                  notification_id: uhf_update
+  - id: uhf_recovery_notification_v1
+    alias: UHF server and monitoring recovery notification
+    mode: queued
+    max: 4
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.uhf_dvr_offline
+        from: 'on'
+        to: 'off'
+        for: '00:01:00'
+        id: server
+      - trigger: state
+        entity_id: binary_sensor.uhf_monitoring_feed_problem
+        from: 'on'
+        to: 'off'
+        for: '00:01:00'
+        id: monitoring
+    conditions:
+      - condition: state
+        entity_id: input_boolean.uhf_notify_recovery
+        state: 'on'
+    actions:
+      - variables:
+          mobile_action: "{{ states('input_text.uhf_mobile_notify_action') | trim }}"
+      - condition: template
+        value_template: "{{ mobile_action | regex_match('^notify[.]mobile_app_[a-z0-9_]+$') }}"
+      - action: "{{ mobile_action }}"
+        continue_on_error: true
+        data:
+          title: UHF recovered
+          message: "{{ 'The UHF DVR is responding again.' if trigger.id == 'server' else 'Home Assistant is receiving UHF monitoring again.' }}"
+          data:
+            group: uhf_server
+            tag: "{{ 'uhf_' ~ trigger.id }}"
