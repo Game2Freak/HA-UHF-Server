@@ -196,6 +196,8 @@ assert storage_states['sensor.uhf_plex_disk_free']=='1.5'
 assert storage_states['sensor.uhf_plex_deferred_conversions']=='2'
 assert storage_states['sensor.uhf_plex_temporary_files']=='1'
 assert offline['sensor.uhf_plex_disk_free']=='unavailable'
+stale,_=render('unavailable',{**attrs,'plex_export_storage_status':'ok','plex_export_free_gib':5})
+assert stale['sensor.uhf_plex_disk_free']=='unavailable' and stale['binary_sensor.uhf_plex_storage_low']=='unavailable'
 test_action=package['script']['uhf_test_alert']['sequence'][1]
 assert test_action['choose'][1]['sequence'][-1]['error'] is True
 assert test_action['default'][0]['action']=='{{ mobile_action }}'

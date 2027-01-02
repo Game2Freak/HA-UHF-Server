@@ -68,13 +68,13 @@ check_auth
 test -d "$work/data/uhf"
 test -d "$work/media/uhf"
 test -d "$work/media/uhf-plex"
-test -f "$work/data/uhf/activity-history.json"
+docker exec "$container" test -s /data/uhf/activity-history.json
 # Restart with the same persistent app data and media. Verify the wrapper can
 # reuse those locations and the configured authentication without a reset.
 docker stop -t 55 "$container"
 docker start "$container"
 wait_ready
 check_auth
-test -f "$work/data/uhf/activity-history.json"
+docker exec "$container" test -s /data/uhf/activity-history.json
 docker stop -t 55 "$container"
 

@@ -131,7 +131,7 @@ template:
       - name: UHF Plex Storage Low
         unique_id: uhf_addon_plex_storage_low_v1
         device_class: problem
-        availability: "{{ state_attr('sensor.uhf_monitor', 'plex_export_storage_status') in ['ok', 'low'] }}"
+        availability: "{{ is_state('sensor.uhf_monitor', 'online') and state_attr('sensor.uhf_monitor', 'plex_export_storage_status') in ['ok', 'low'] }}"
         state: "{{ state_attr('sensor.uhf_monitor', 'plex_export_storage_status') == 'low' }}"
       - name: UHF Potential Duplicate Recordings
         unique_id: uhf_addon_duplicate_recordings_v1
@@ -144,21 +144,21 @@ template:
         device_class: data_size
         unit_of_measurement: GiB
         state_class: measurement
-        availability: "{{ state_attr('sensor.uhf_monitor', 'plex_export_free_gib') is number }}"
+        availability: "{{ is_state('sensor.uhf_monitor', 'online') and state_attr('sensor.uhf_monitor', 'plex_export_free_gib') is number }}"
         state: "{{ state_attr('sensor.uhf_monitor', 'plex_export_free_gib') }}"
       - name: UHF Plex Export Storage
         unique_id: uhf_addon_plex_export_storage_v1
         device_class: data_size
         unit_of_measurement: GiB
-        availability: "{{ state_attr('sensor.uhf_monitor', 'plex_export_finalized_gib') is number }}"
+        availability: "{{ is_state('sensor.uhf_monitor', 'online') and state_attr('sensor.uhf_monitor', 'plex_export_finalized_gib') is number }}"
         state: "{{ state_attr('sensor.uhf_monitor', 'plex_export_finalized_gib') }}"
       - name: UHF Plex Deferred Conversions
         unique_id: uhf_addon_plex_deferred_v1
-        availability: "{{ state_attr('sensor.uhf_monitor', 'plex_export_deferred') is number }}"
+        availability: "{{ is_state('sensor.uhf_monitor', 'online') and state_attr('sensor.uhf_monitor', 'plex_export_deferred') is number }}"
         state: "{{ state_attr('sensor.uhf_monitor', 'plex_export_deferred') }}"
       - name: UHF Plex Temporary Files
         unique_id: uhf_addon_plex_temporary_files_v1
-        availability: "{{ state_attr('sensor.uhf_monitor', 'plex_export_temporary_count') is number }}"
+        availability: "{{ is_state('sensor.uhf_monitor', 'online') and state_attr('sensor.uhf_monitor', 'plex_export_temporary_count') is number }}"
         state: "{{ state_attr('sensor.uhf_monitor', 'plex_export_temporary_count') }}"
       - name: UHF Recording Folders
         unique_id: uhf_addon_recording_folders_v1
