@@ -7,7 +7,10 @@ container="uhf-ha-smoke-$$"
 cleanup() {
   docker logs "$container" 2>/dev/null || true
   docker rm -f "$container" >/dev/null 2>&1 || true
-  rm -rf "$work"
+  # The container creates private root-owned directories in this mktemp
+  # fixture. GitHub-hosted runners have noninteractive sudo for cleanup.
+  # Never change permissions or ownership of production add-on data.
+  rm -rf -- "$work" 2>/dev/null || sudo -n rm -rf -- "$work"
 }
 trap cleanup EXIT
 mkdir -p "$work/data" "$work/media"
