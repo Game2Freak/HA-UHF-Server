@@ -8,9 +8,11 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v4
       - name: Test local Docker build context
@@ -27,3 +29,5 @@ jobs:
       - run: python tests/validate_yaml.py
       - run: python -m unittest discover -s tests -p 'test_upstream_release.py'
 
+      - name: Boot and restart pinned image (local only)
+        run: bash tests/docker-smoke.sh

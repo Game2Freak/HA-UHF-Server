@@ -171,7 +171,10 @@ export async function createActivity({file,password,nativeFetch=fetch,now=Date.n
 export function diagnosticReport(snapshot, monitoring) {
   const keys=['addon_version','uhf_version','status','uptime_seconds','disk_status','scan_status','disk_free_gib',
     'disk_used_percent','recording_folders','last_scan','cpu_percent','memory_mib','plex_export_status','plex_export_pending',
-    'plex_export_failed','plex_export_inventory_status','recording_api_status','recording_api_last_poll','recording_api_last_success',
+    'plex_export_failed','plex_export_inventory_status','plex_export_storage_status','plex_export_free_gib',
+    'plex_export_disk_used_percent','plex_export_reserve_gib','plex_export_required_free_gib','plex_export_deferred',
+    'plex_export_finalized_gib','plex_export_temporary_count','plex_export_temporary_gib','plex_export_last_scan_started',
+    'plex_export_last_scan_finished','recording_api_status','recording_api_last_poll','recording_api_last_success',
     'recording_active_count','recording_upcoming_count','recording_completed_count','recording_failed_count','recording_unknown_count',
     'recording_duplicate_count','activity_history_status'];
   return {report_version:1,generated_at:new Date().toISOString(),...Object.fromEntries(keys.map(key=>[key,snapshot[key]??null])),

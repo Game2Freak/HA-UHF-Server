@@ -1,4 +1,4 @@
-# UHF Server for Home Assistant — v0.1.29
+# UHF Server for Home Assistant — v0.1.30
 
 Unofficial, local-build Home Assistant app/add-on for the official UHF DVR server by **Short Wavelength Applications Ltd**. Designed for Raspberry Pi 4 (8 GB) with 64-bit Home Assistant OS, also targets amd64. UHF is pinned to **2.3.0**. No MQTT, HACS, privileged mode, Docker socket or access to the Home Assistant configuration directory is needed by the add-on.
 
@@ -174,3 +174,37 @@ New helpers are available in Settings → Devices & services → Helpers.
 See [activity monitoring and alerts](uhf_server/DOCS.md#recording-activity-monitoring-and-notifications)
 for the notification switches and diagnostic details. The existing media paths,
 passwords, tokens, conversion engines and upstream UHF version are unchanged.
+
+## v0.1.30: storage and release safeguards
+
+The Plex exporter now reports capacity on the **output** filesystem, separately
+from the original UHF recording filesystem. It reserves 2 GiB of free space
+in addition to estimated conversion workspace (the new
+`plex_export_min_free_gib` setting; set to 0 to retain the former 128 MiB
+minimum). When there is insufficient estimated free space, jobs are deferred
+and retried on the next automatic scan, or the next manual conversion request
+if automatic export is disabled. Existing originals and exports are retained;
+no recordings or leftover temporary files are automatically deleted. The
+estimate is not a guarantee against concurrent writers consuming disk space.
+The export status remains error while jobs are deferred so existing HA export
+notifications still work, but the deferred count is separate from failed jobs.
+Temporary-file counts represent all recognized wrapper partial files, including
+work in progress during a scan. A nonzero count while idle can indicate an
+interrupted conversion. Review storage manually rather than deleting files
+while the add-on is running.
+
+The existing monitoring package continues to work without changes. To expose
+the new capacity/temporary-file/deferred sensors and improved notification test
+in HA, replace only the existing `uhf_server.yaml` package, validate the
+configuration and restart Core. The optional manual Plex package and all
+secrets are unchanged. The test now reports an invalid Companion action or
+surfaces a missing/failing action in the script trace; an accepted call does not
+prove phone delivery. Keep just one monitoring alert and one Plex export alert
+automation (the package-managed versions); disable older UI-imported duplicates.
+
+Before installing any update, confirm no recording or conversion is active and
+keep a Home Assistant app-update backup. The last known v0.1.29 source is
+[available here](https://github.com/Game2Freak/HA-UHF-Server/tree/15ebde98fd56bdf42f248a12abc0991cd3a42334).
+Use the Supervisor backup for rollback; the source link alone cannot restore the
+installed app, data or media. Automatic HA app updates cannot guarantee an idle
+recording window, so use manual installation when recording continuity matters.

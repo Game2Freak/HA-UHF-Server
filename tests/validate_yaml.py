@@ -23,6 +23,16 @@ for key, entry in translations['configuration'].items():
     assert entry.get('name') and entry.get('description'), key
 assert set(translations['configuration']['ingress_auto_login_users']['fields']) == set(config['schema']['ingress_auto_login_users'][0])
 assert config['stage'] == 'stable'
+version = config['version']
+monitor_source = (ROOT / 'uhf_server/monitor.mjs').read_text()
+docker_source = (ROOT / 'uhf_server/Dockerfile').read_text()
+upstream_version = re.search(r"^export const UHF_VERSION = '([^']+)';", monitor_source, re.M)[1]
+assert f"export const ADDON_VERSION = '{version}';" in monitor_source
+assert f'io.hass.version="{version}"' in docker_source
+assert re.search(r'^FROM swapplications/uhf-server:' + re.escape(upstream_version) + r'(?:@sha256:[a-f0-9]{64})?$', docker_source, re.M)
+assert (ROOT / 'README.md').read_text().splitlines()[0].endswith('v' + version)
+assert re.search(r'^## ' + re.escape(version) + r'\b', (ROOT / 'uhf_server/CHANGELOG.md').read_text(), re.M)
+assert config['options']['plex_export_min_free_gib'] == 2
 
 package = load('home_assistant/packages/uhf_server.yaml')
 dashboard = load('home_assistant/dashboard/uhf-dashboard.yaml')
@@ -178,3 +188,16 @@ for kind in titles:
     assert 'input_boolean.uhf_notify_'+kind in entities
 assert 'input_text.uhf_activity_cursor' in entities
 print('Activity reporting, independent monitor health, and notification helpers validated.')
+
+storage_states,_=render('online',{**attrs,'plex_export_storage_status':'low','plex_export_free_gib':1.5,
+    'plex_export_finalized_gib':12.6,'plex_export_deferred':2,'plex_export_temporary_count':1})
+assert storage_states['binary_sensor.uhf_plex_storage_low']=='on'
+assert storage_states['sensor.uhf_plex_disk_free']=='1.5'
+assert storage_states['sensor.uhf_plex_deferred_conversions']=='2'
+assert storage_states['sensor.uhf_plex_temporary_files']=='1'
+assert offline['sensor.uhf_plex_disk_free']=='unavailable'
+test_action=package['script']['uhf_test_alert']['sequence'][1]
+assert test_action['choose'][1]['sequence'][-1]['error'] is True
+assert test_action['default'][0]['action']=='{{ mobile_action }}'
+assert not test_action['default'][0].get('continue_on_error',False)
+print('Plex capacity, notification validation, and synchronized release versions validated.')

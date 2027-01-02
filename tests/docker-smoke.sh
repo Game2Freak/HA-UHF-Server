@@ -12,20 +12,26 @@ cleanup() {
 trap cleanup EXIT
 mkdir -p "$work/data" "$work/media"
 cat > "$work/data/options.json" <<'JSON'
-{"server_password":"smoke-test-only-password","monitor_token":"smoke-test-only-token-12345","scan_interval":60}
+{"server_password":"smoke-test-only-password","monitor_token":"smoke-test-only-token-12345","scan_interval":60,"plex_export":true}
 JSON
 docker build --pull -t uhf-ha:smoke ./uhf_server
 docker run --rm --entrypoint /usr/local/bin/uhf-ha-mkvmerge uhf-ha:smoke --version
 docker run -d --name "$container" --init -v "$work/data:/data" -v "$work/media:/media" -p 127.0.0.1:18000:8000 -p 127.0.0.1:18099:8099 uhf-ha:smoke
-for attempt in $(seq 1 60); do
-  if curl -fsS http://127.0.0.1:18099/health >/dev/null; then break; fi
-  sleep 2
-done
+wait_ready() {
+  for attempt in $(seq 1 60); do
+    if curl -fsS -H 'X-UHF-Monitor-Token: smoke-test-only-token-12345' http://127.0.0.1:18099/api/status 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["status"] == "online" and d["disk_ok"] and d["scan_ok"] and d["recording_folders"] == 0 and d["recording_api_status"] == "ok" and d["plex_export_inventory_status"] == "ok" and d["plex_export_reserve_gib"] == 2 and d["plex_export_free_gib"] is not None' 2>/dev/null; then
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+wait_ready
 curl -fsS http://127.0.0.1:18099/health
-curl -fsS -H 'X-UHF-Monitor-Token: smoke-test-only-token-12345' http://127.0.0.1:18099/api/status | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["status"] == "online" and d["disk_ok"] and d["scan_ok"] and d["recording_folders"] == 0; print(d["uhf_version"])'
 test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18099/api/status)" = 401
 # Test the ordinary UHF login and recordings API used by Ingress, metadata
 # and Plex export. All credentials are synthetic and container-local.
+check_auth() {
 python3 - <<'PYSMOKE'
 import json
 from urllib.request import Request, urlopen
@@ -56,8 +62,19 @@ finally:
         assert 200 <= response.status < 300
 print("UHF normal login and recordings API passed")
 PYSMOKE
+}
+check_auth
 
 test -d "$work/data/uhf"
 test -d "$work/media/uhf"
+test -d "$work/media/uhf-plex"
+test -f "$work/data/uhf/activity-history.json"
+# Restart with the same persistent app data and media. Verify the wrapper can
+# reuse those locations and the configured authentication without a reset.
+docker stop -t 55 "$container"
+docker start "$container"
+wait_ready
+check_auth
+test -f "$work/data/uhf/activity-history.json"
 docker stop -t 55 "$container"
 

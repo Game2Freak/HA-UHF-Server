@@ -21,6 +21,9 @@ async function start(t, server) {
 
 test('validates options, denies unsafe defaults and directory escapes', () => {
   assert.equal(validateOptions(valid).scan_interval, 300);
+  assert.equal(validateOptions(valid).plex_export_min_free_gib, 2);
+  assert.equal(validateOptions({...valid,plex_export_min_free_gib:0}).plex_export_min_free_gib,0);
+  for(const value of [-1,1001,1.5,'2']) assert.throws(()=>validateOptions({...valid,plex_export_min_free_gib:value}),/plex_export_min_free_gib/);
   assert.equal(validateOptions(valid).recordings_directory, '/media/uhf');
   assert.throws(() => validateOptions({}), /server_password/);
   assert.equal(validateOptions({ allow_unprotected_server: true }).server_password, '');

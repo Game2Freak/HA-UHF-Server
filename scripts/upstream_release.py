@@ -110,8 +110,15 @@ def stage_release(tag, digest, root=ROOT):
     if not changelog.startswith("# Changelog\n"):
         raise ValueError("Unexpected changelog")
     changelog = changelog.replace("# Changelog\n", f"# Changelog\n\n## {new_version} — upstream UHF Server {tag}\n- Update the official UHF Server base from {old_upstream} to {tag} (immutable multi-architecture digest).\n- Released only after wrapper tests and both architecture smoke tests. Real DVR playback and conversion still require a local check. Use Home Assistant app-update backups to roll back if necessary.\n", 1)
+    readme_path = root / "README.md"
+    readme = replace_once(readme_path.read_text(),
+                          r"^# UHF Server for Home Assistant — v" + re.escape(old_wrapper) + "$",
+                          f"# UHF Server for Home Assistant — v{new_version}")
+    readme = replace_once(readme, r"UHF is pinned to \*\*" + re.escape(old_upstream) + r"\*\*",
+                          f"UHF is pinned to **{tag}**")
     for filename, content in (("Dockerfile", docker), ("monitor.mjs", monitor), ("config.yaml", config), ("CHANGELOG.md", changelog)):
         (directory / filename).write_text(content)
+    readme_path.write_text(readme)
     return new_version
 
 def main():

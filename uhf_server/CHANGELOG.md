@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.30 — storage safeguards and release validation
+- Report Plex output filesystem free space, used percentage, finalized export size, temporary-file count/size, and scan timestamps independently of original recording storage. Temporary files are reported, never automatically removed.
+- Add a configurable conversion free-space reserve (default 2 GiB; 0 keeps the old 128 MiB minimum). Preflight defers jobs without creating media, retries automatically, and keeps originals and existing exports. Deferred jobs are counted separately rather than recorded as conversion failures; existing export error alerts still work. TS fallback remains available if an intermediate remux cannot proceed.
+- Optional updated HA monitor package adds storage sensors and a notification test that surfaces configuration/action failures rather than silently ignoring them. Existing entities and secrets are unchanged.
+- Verify synchronized release versions, Docker build context and native login/recordings API after container restart on ARM64 and AMD64. Automatic upstream version changes also update README.
+- UHF 2.3.0, recording formats, authentication and network exposure remain unchanged. Back up and update while idle; rollback using the Home Assistant pre-update app backup.
+
 ## 0.1.29 — Docker packaging hotfix
 - Include activity.mjs in the restricted Docker build context. Fixes Supervisor build failure when upgrading to 0.1.28.
 - Add a Docker COPY smoke test for the exact local build context on ARM64 and AMD64, before wrapper tests. No upstream image pull or redistribution is needed for this check.

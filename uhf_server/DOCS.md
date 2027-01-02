@@ -14,6 +14,7 @@
 | `plex_export` | false | Enable automatic finished recording export. |
 | `plex_export_manual_token` | empty | Optional separate 32–128 character secret for manual export; never reuse the monitor or UHF password. |
 | `plex_export_directory` | `/media/uhf-plex` | Separate writable folder below /media; parent must already exist. |
+| `plex_export_min_free_gib` | 2 | Free space to reserve on the export filesystem beyond estimated temporary conversion files. 0 keeps the old 128 MiB minimum; never automatically deletes recordings. |
 | `plex_export_format` | mkv | MKV or MP4 stream-copy, or TS native UHF export (direct copy or server download). |
 | `plex_export_ts_fallback` | true | Retain validated native TS when the preferred MKV/MP4 fails. |
 | `plex_export_existing` | true | Include completed older recordings; false uses the first enabled startup timestamp. |
@@ -322,3 +323,27 @@ being tested; verify a completed recording, exported file, notifications,
 fresh monitor timestamps and diagnostics. If the recording status field is not
 recognized by the pinned upstream API, keep using the official UHF library,
 and report the unknown count rather than relying on guessed status.
+
+## Storage protection (0.1.30)
+
+`plex_export_min_free_gib` reserves space in addition to estimated temporary
+conversion workspace. Both automatic and manual scans defer a recording when
+there is insufficient free space and retry after space is freed. The normal
+export error state remains compatible with older HA packages; the new
+`plex_export_deferred` count separates storage deferrals from conversion
+failures. The authenticated status and downloadable diagnostics also show
+Plex free space, required space, reserve, disk usage, finalized export size,
+recognized temporary file count/size, and scan start/finish times. These
+statistics do not list private filenames in shareable diagnostics. Temporary
+files are only counted; old files are never automatically deleted. A live
+conversion may temporarily increase this count, so check again while idle.
+The recording disk metrics still refer to the recording filesystem.
+
+Updating to 0.1.30 does not require replacing either Home Assistant package
+for existing functions. To add new entities and the clearer test-notification
+script, replace only the existing monitoring package from the repository,
+check configuration and restart Core. Keep the same tokens and existing
+notification helper state; disable duplicate imported automations. For an
+unavailable Companion action, the test trace shows an error instead of
+silently continuing. For scheduled recordings, prefer manual add-on updates
+during an idle period; an app-update backup is the supported recovery path.

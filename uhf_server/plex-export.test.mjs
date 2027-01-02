@@ -553,3 +553,67 @@ test('MP4 direct DTS recovery uses 50ms TS threshold without intermediate or re-
   const result=execFileSync('ffmpeg',['-v','error','-xerror','-i',final,'-f','null','-'],{stdio:['ignore','pipe','pipe']});
   assert.deepEqual(await fs.readdir(target),[exportName('Programme','mp4')]);
 });
+
+test('space reserve defers completed recordings without touching media, then resumes automatically', async t => {
+  const root = await fs.mkdtemp(path.join(tmpdir(), 'uhf-reserve-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const source = path.join(root,'source'), target = path.join(root,'target'), folder = path.join(source,'Ready');
+  await fs.mkdir(folder,{recursive:true}); await fs.mkdir(target);
+  const ts = Buffer.alloc(188 * 3);
+  for (let i=0;i<ts.length;i+=188) ts[i]=0x47;
+  await fs.writeFile(path.join(folder,'index.ts'),ts);
+  await fs.writeFile(path.join(folder,'index.m3u8'),'#EXTM3U\n#EXTINF:3,\nindex.ts\n#EXT-X-ENDLIST\n');
+  const before = (await completedPlaylist(folder)).fingerprint;
+  let free = 2n * 1024n ** 3n;
+  const logs=[], events=[];
+  const exporter=createPlexExporter({source,target,format:'ts',minFreeGiB:2,
+    statfs:async () => ({bavail:free,bsize:1n,blocks:10n*1024n**3n,bfree:free}),
+    log:message=>logs.push(message),onActivity:(...args)=>events.push(args)});
+  await exporter.scan();
+  let status=exporter.snapshot();
+  assert.equal(status.plex_export_storage_status,'low');
+  assert.equal(status.plex_export_deferred,1);
+  assert.equal(status.plex_export_failed,0);
+  assert.equal(status.plex_export_status,'error'); // existing HA alert
+  assert.equal(status.plex_export_free_gib,2);
+  assert.ok(status.plex_export_required_free_gib>2);
+  assert.equal(status.plex_export_reserve_gib,2);
+  assert.ok(status.plex_export_last_scan_started && status.plex_export_last_scan_finished);
+  assert.deepEqual(await fs.readdir(target),[]);
+  assert.deepEqual(events,[]);
+  await exporter.scan();
+  assert.equal(logs.filter(x=>x.includes('deferred (insufficient')).length,1);
+  free=4n*1024n**3n;
+  await exporter.scan();
+  status=exporter.snapshot();
+  assert.equal(status.plex_export_status,'idle');
+  assert.equal(status.plex_export_storage_status,'ok');
+  assert.equal(status.plex_export_deferred,0);
+  assert.equal(status.plex_export_required_free_gib,null);
+  assert.equal(status.plex_export_completed,1);
+  assert.equal(status.plex_export_failed,0);
+  assert.equal(events[0][0],'conversion_completed');
+  assert.deepEqual(await fs.readFile(path.join(target,exportName('Ready','ts'))),ts);
+  assert.equal((await completedPlaylist(folder)).fingerprint,before);
+});
+
+test('capacity errors and temporary files are reported independently without deleting them', async t=>{
+  const root=await fs.mkdtemp(path.join(tmpdir(),'uhf-temps-'));
+  t.after(()=>fs.rm(root,{recursive:true,force:true}));
+  const source=path.join(root,'source'),target=path.join(root,'target');
+  await fs.mkdir(source); await fs.mkdir(target);
+  const partial='.uhf-export-12345678-1234-4abc-8abc-123456789abc.partial';
+  await fs.writeFile(path.join(target,partial),'leftover');
+  await fs.writeFile(path.join(target,'.uhf-export-other.partial'),'unrecognized');
+  await fs.symlink(partial,path.join(target,'.uhf-export-12345678-1234-4abc-8abc-123456789abd.partial'));
+  const exporter=createPlexExporter({source,target,statfs:async()=>{throw Error('storage unavailable')}});
+  await exporter.refreshLibrary();
+  const status=exporter.snapshot();
+  assert.equal(status.plex_export_free_gib,null);
+  assert.equal(status.plex_export_storage_status,'error');
+  assert.equal(status.plex_export_inventory_status,'ok');
+  assert.equal(status.plex_export_temporary_count,1);
+  assert.equal(status.plex_export_file_count,0);
+  assert.equal(await fs.readFile(path.join(target,partial),'utf8'),'leftover');
+  assert.equal((await fs.readdir(target)).length,3);
+});

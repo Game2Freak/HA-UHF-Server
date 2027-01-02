@@ -35,10 +35,13 @@ class TestUpstreamRelease(unittest.TestCase):
                 "monitor.mjs": "export const ADDON_VERSION = '0.1.26';\nexport const UHF_VERSION = '2.3.0'; // pinned\n",
                 "CHANGELOG.md": "# Changelog\n\n## 0.1.26\n",
             }
+            (root / "README.md").write_text("# UHF Server for Home Assistant — v0.1.26\nUHF is pinned to **2.3.0**.\n")
             for name, data in files.items():
                 (directory / name).write_text(data)
             self.assertEqual(release.stage_release("2.4.0", digest("a"), root), "0.1.27")
             self.assertEqual(release.read_version(root), ("0.1.27", "2.4.0"))
+            self.assertIn("v0.1.27", (root / "README.md").read_text())
+            self.assertIn("**2.4.0**", (root / "README.md").read_text())
             self.assertIn("2.4.0@" + digest("a"), (directory / "Dockerfile").read_text())
             self.assertIn("// pinned", (directory / "monitor.mjs").read_text())
             self.assertEqual(release.stage_release("2.5.0", digest("b"), root), "0.1.28")

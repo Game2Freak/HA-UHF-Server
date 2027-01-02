@@ -51,6 +51,17 @@ rest:
           - plex_export_last_error_file
           - plex_export_retrying
           - plex_export_stage
+          - plex_export_free_gib
+          - plex_export_disk_used_percent
+          - plex_export_storage_status
+          - plex_export_reserve_gib
+          - plex_export_required_free_gib
+          - plex_export_deferred
+          - plex_export_finalized_gib
+          - plex_export_temporary_count
+          - plex_export_temporary_gib
+          - plex_export_last_scan_started
+          - plex_export_last_scan_finished
           - monitor_last_authorized_request
           - monitor_last_rejected_request
           - recording_api_status
@@ -117,12 +128,38 @@ template:
         device_class: problem
         availability: "{{ is_state('sensor.uhf_monitor', 'online') and state_attr('sensor.uhf_monitor', 'recording_api_status') in ['ok','error'] }}"
         state: "{{ state_attr('sensor.uhf_monitor', 'recording_api_status') == 'error' }}"
+      - name: UHF Plex Storage Low
+        unique_id: uhf_addon_plex_storage_low_v1
+        device_class: problem
+        availability: "{{ state_attr('sensor.uhf_monitor', 'plex_export_storage_status') in ['ok', 'low'] }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'plex_export_storage_status') == 'low' }}"
       - name: UHF Potential Duplicate Recordings
         unique_id: uhf_addon_duplicate_recordings_v1
         device_class: problem
         availability: "{{ state_attr('sensor.uhf_monitor', 'recording_duplicate_count') is number }}"
         state: "{{ state_attr('sensor.uhf_monitor', 'recording_duplicate_count') | int(0) > 0 }}"
     sensor:
+      - name: UHF Plex Disk Free
+        unique_id: uhf_addon_plex_disk_free_v1
+        device_class: data_size
+        unit_of_measurement: GiB
+        state_class: measurement
+        availability: "{{ state_attr('sensor.uhf_monitor', 'plex_export_free_gib') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'plex_export_free_gib') }}"
+      - name: UHF Plex Export Storage
+        unique_id: uhf_addon_plex_export_storage_v1
+        device_class: data_size
+        unit_of_measurement: GiB
+        availability: "{{ state_attr('sensor.uhf_monitor', 'plex_export_finalized_gib') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'plex_export_finalized_gib') }}"
+      - name: UHF Plex Deferred Conversions
+        unique_id: uhf_addon_plex_deferred_v1
+        availability: "{{ state_attr('sensor.uhf_monitor', 'plex_export_deferred') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'plex_export_deferred') }}"
+      - name: UHF Plex Temporary Files
+        unique_id: uhf_addon_plex_temporary_files_v1
+        availability: "{{ state_attr('sensor.uhf_monitor', 'plex_export_temporary_count') is number }}"
+        state: "{{ state_attr('sensor.uhf_monitor', 'plex_export_temporary_count') }}"
       - name: UHF Recording Folders
         unique_id: uhf_addon_recording_folders_v1
         icon: mdi:movie-open-outline
@@ -381,11 +418,40 @@ script:
     icon: mdi:bell-ring-outline
     mode: single
     sequence:
-      - action: script.uhf_send_alert
-        data:
-          alert_id: uhf_test
-          alert_title: UHF Server test
-          alert_message: UHF notifications are configured in Home Assistant. If the mobile action is correct, you will receive this on your phone too.
+      - variables:
+          mobile_action: "{{ states('input_text.uhf_mobile_notify_action') | trim }}"
+      - choose:
+          - conditions: "{{ mobile_action in ['', 'unknown', 'unavailable'] }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: uhf_test
+                  title: UHF Server test
+                  message: Home Assistant notifications work. No Companion app action is configured.
+          - conditions: "{{ not (mobile_action | regex_match('^notify[.]mobile_app_[a-z0-9_]+$')) }}"
+            sequence:
+              - action: persistent_notification.create
+                data:
+                  notification_id: uhf_test
+                  title: UHF notification configuration needs attention
+                  message: Enter the exact notify.mobile_app_ action from Developer Tools → Actions.
+              - stop: Invalid Companion notification action
+                error: true
+        default:
+          # Deliberately surface a missing or failing action in the test trace.
+          # Regular alerts still fall back to persistent notifications.
+          - action: "{{ mobile_action }}"
+            data:
+              title: UHF Server test
+              message: UHF mobile notification test.
+              data:
+                group: uhf_server
+                tag: uhf_test
+          - action: persistent_notification.create
+            data:
+              notification_id: uhf_test
+              title: UHF Server test
+              message: The Companion app notification action completed. Check the target device to confirm delivery.
 
 automation:
   - id: uhf_monitor_problem_alerts_v1

@@ -5,6 +5,24 @@ import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 
+const GIB = 1024 ** 3;
+const gib = bytes => Math.round(bytes / GIB * 100) / 100;
+const PARTIAL = /^\.uhf-export-[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}\.partial$/i;
+
+// The estimate covers temporary output(s) plus reserved space. Not a guarantee:
+// concurrent recording writers or native download sizes can change free space.
+export function requiredExportBytes(recordingBytes, format, minFreeGiB) {
+  return Math.ceil(recordingBytes * (format === 'ts' ? 1.1 : 2.2)) +
+    Math.max(128 * 1024 ** 2, minFreeGiB * GIB);
+}
+export async function exportDisk(target, statfs = fs.statfs.bind(fs)) {
+  if (await fs.realpath(target) !== target) throw new Error('Storage path changed');
+  const disk = await statfs(target, { bigint: true });
+  const free = Number(disk.bavail * disk.bsize);
+  const used = Number((disk.blocks - disk.bfree) * disk.bsize);
+  if (!Number.isFinite(free) || !Number.isFinite(used) || free < 0 || used < 0) throw new Error('Storage statistics unavailable');
+  return { free, freeGiB: gib(free), usedPercent: free + used > 0 ? Math.round(1000 * used / (free + used)) / 10 : null };
+}
 const hash = value => createHash('sha256').update(value).digest('hex');
 const inside = (a, b) => a === b || a.startsWith(b + path.sep);
 export function assertSeparate(source, target) {
@@ -85,19 +103,23 @@ export function exportName(name, format) {
 export async function listExports(target) {
   if (await fs.realpath(target) !== target) throw new Error('Export path changed');
   const recent = [];
-  let count = 0, visited = 0;
+  let count = 0, visited = 0, bytes = 0, partialCount = 0, partialBytes = 0;
   for await (const entry of await fs.opendir(target)) {
     if (++visited > 20000) throw new Error('Export inventory limit exceeded');
-    if (!entry.isFile() || !/^[\p{L}\p{N} .()-]+ \[[a-f0-9]{10}\]\.(mkv|mp4|ts)$/u.test(entry.name)) continue;
+    const partial = PARTIAL.test(entry.name);
+    if (!entry.isFile() || (!partial && !/^[\p{L}\p{N} .()-]+ \[[a-f0-9]{10}\]\.(mkv|mp4|ts)$/u.test(entry.name))) continue;
     let stat;
     try { stat = await fs.lstat(path.join(target, entry.name)); }
     catch (error) { if (error.code === 'ENOENT') continue; throw error; }
-    if (!stat.isFile() || !stat.size) continue;
-    count++;
+    if (!stat.isFile()) continue;
+    if (partial) { partialCount++; partialBytes += stat.size; continue; }
+    if (!stat.size) continue;
+    count++; bytes += stat.size;
     recent.push({ name: entry.name, modified: stat.mtime.toISOString(), size_mib: Math.round(stat.size / 1048576 * 10) / 10 });
   }
   recent.sort((a, b) => b.modified.localeCompare(a.modified) || a.name.localeCompare(b.name));
-  return { plex_export_file_count: count, plex_export_recent_files: recent.slice(0, 15), plex_export_inventory_status: 'ok' };
+  return { plex_export_file_count: count, plex_export_recent_files: recent.slice(0, 15), plex_export_inventory_status: 'ok',
+    plex_export_finalized_gib: gib(bytes), plex_export_temporary_count: partialCount, plex_export_temporary_gib: gib(partialBytes) };
 }
 // FFmpeg emits output timestamps in microseconds on its progress pipe.
 // Reserve 100% for a file which has actually been published.
@@ -223,8 +245,9 @@ function safeFailure(error) {
   const known = ['Missing or invalid media','Invalid recording folder','Playlist too large','Unsupported media reference','Encrypted recording unsupported','Unsupported initialization segment','Unsupported playlist reference','Invalid segment count','Storage path changed','Recording scan limit exceeded','Low export storage','Recording changed during export','Native TS file is incomplete or not MPEG-TS','Native TS copy size mismatch'];
   return known.includes(error.message) ? error.message : error.exportReason || 'Conversion failed; inspect recording and storage';
 }
-export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto", mp4MkvRecovery = false, suppressionPath = null, namingDirectory = null, metadataResolver = null, onActivity = () => {} }) {
+export function createPlexExporter({ source, target, format = 'mkv', since = 0, automatic = true, manual = false, recoveryPolicy = 'strict', log = () => {}, spawnProcess = spawn, nativePassword = null, nativeFetch = fetch, tsFallback = true, diagnostics = false, mkvmergePath = null, mkvEngine = "auto", mp4MkvRecovery = false, suppressionPath = null, namingDirectory = null, metadataResolver = null, onActivity = () => {}, minFreeGiB = 2, statfs = fs.statfs.bind(fs) }) {
   assertSeparate(source, target);
+  if (!Number.isInteger(minFreeGiB) || minFreeGiB < 0 || minFreeGiB > 1000) throw new Error('Invalid export storage reserve');
   if (!['auto','ffmpeg','mkvtoolnix'].includes(mkvEngine)) throw new Error('Invalid MKV engine');
   if (!['strict','review','best_effort'].includes(recoveryPolicy)) throw new Error('Invalid recovery policy');
   const reviewDir = target + '-review';
@@ -233,7 +256,12 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
   const fallbackAttempts = new Map();
   const reportedFailures = new Map();
   let scanFailure = false;
-  const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending', plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_last_error: null, plex_export_last_error_file: null, plex_export_retrying: false, plex_export_stage: null };
+  const deferredKeys = new Set();
+  const reserveBytes = Math.max(128 * 1024 ** 2, minFreeGiB * GIB);
+  const state = { plex_export_enabled: automatic, plex_export_manual_available: manual, plex_export_status: 'idle', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0, plex_export_last_file: null, plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'pending', plex_export_current_file: null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_last_error: null, plex_export_last_error_file: null, plex_export_retrying: false, plex_export_stage: null,
+    plex_export_free_gib: null, plex_export_disk_used_percent: null, plex_export_storage_status: 'pending', plex_export_reserve_gib: gib(reserveBytes),
+    plex_export_required_free_gib: null, plex_export_deferred: 0, plex_export_finalized_gib: null, plex_export_temporary_count: null, plex_export_temporary_gib: null,
+    plex_export_last_scan_started: null, plex_export_last_scan_finished: null };
   const exists = async file => {
     try { await regular(file); return true; }
     catch (e) { if (e.code === 'ENOENT') return false; throw e; }
@@ -494,11 +522,35 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
       copyAbort=undefined;
     }
   }
+  async function refreshStorage() {
+    try {
+      const disk = await exportDisk(target, statfs);
+      Object.assign(state, {plex_export_free_gib: disk.freeGiB, plex_export_disk_used_percent: disk.usedPercent,
+        plex_export_storage_status: state.plex_export_deferred || disk.free < reserveBytes ? 'low' : 'ok'});
+      return disk;
+    } catch (error) {
+      Object.assign(state, {plex_export_free_gib: null, plex_export_disk_used_percent: null, plex_export_storage_status: 'error'});
+      throw error;
+    }
+  }
+  async function requireSpace(recordingBytes, format) {
+    const disk = await refreshStorage();
+    const required = requiredExportBytes(recordingBytes, format, minFreeGiB);
+    if (disk.free < required) {
+      state.plex_export_storage_status = 'low';
+      state.plex_export_required_free_gib = Math.max(state.plex_export_required_free_gib ?? 0, Math.ceil(required / GIB * 100) / 100);
+      throw Object.assign(new Error('Low export storage'), {storageDeferred: true});
+    }
+  }
   async function refreshLibrary() {
     if (inventoryActive || stopped) return;
     inventoryActive = true;
-    try { Object.assign(state, await listExports(target)); }
-    catch { Object.assign(state, { plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'error' }); }
+    try {
+      try { await refreshStorage(); } catch { /* inventory is independent of capacity */ }
+      Object.assign(state, await listExports(target));
+    }
+    catch { Object.assign(state, { plex_export_file_count: null, plex_export_recent_files: null, plex_export_inventory_status: 'error',
+      plex_export_finalized_gib: null, plex_export_temporary_count: null, plex_export_temporary_gib: null }); }
     finally { inventoryActive = false; }
   }
   async function saveReview(temp, job) {
@@ -652,7 +704,10 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
     if (active || managementActive || stopped) return;
     active = true;
     reportedFailures.clear();scanFailure=false;
-    Object.assign(state, { plex_export_status: 'scanning', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0 });
+    const previousDeferred = new Set(deferredKeys);
+    deferredKeys.clear();
+    Object.assign(state, { plex_export_status: 'scanning', plex_export_completed: 0, plex_export_pending: 0, plex_export_failed: 0,
+      plex_export_deferred: 0, plex_export_required_free_gib: null, plex_export_last_scan_started: new Date().toISOString() });
     try {
       // Resolve again in case a storage mount has changed.
       if (await fs.realpath(source) !== source || await fs.realpath(target) !== target) throw new Error('Storage path changed');
@@ -717,10 +772,9 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
         const staged = format === 'ts' ? temp : path.join(target, '.uhf-export-' + randomUUID() + '.partial');
         const intermediate = path.join(target, '.uhf-export-' + randomUUID() + '.partial');
         Object.assign(state, { plex_export_status: 'converting', plex_export_current_file: job.name, plex_export_stage:'preparing_ts', plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: job.recording.duration === null ? null : Math.round(job.recording.duration) });
-        log('Plex export started: ' + job.name);
         try {
-          const disk = await fs.statfs(target, { bigint: true });
-          if (Number(disk.bavail * disk.bsize) < job.recording.bytes * (format === 'ts' ? 1.1 : 2.2) + 128 * 1024 ** 2) throw new Error('Low export storage');
+          await requireSpace(job.recording.bytes, format);
+          log('Plex export started: ' + job.name);
           await prepareTs(job,staged);
           if (stopped) break;
           await assertUnchanged(job);
@@ -786,9 +840,8 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
                 try {
                   await fs.unlink(temp).catch(e=>{if(e.code!=='ENOENT')throw e;});
                   await assertUnchanged(job);
-                  const disk=await fs.statfs(target,{bigint:true});
                   const stagedSize=(await regular(staged)).size;
-                  if(Number(disk.bavail*disk.bsize)<stagedSize*2.2+128*1024**2)throw new Error('Low export storage');
+                  await requireSpace(stagedSize, format);
                   Object.assign(state,{plex_export_stage:'remuxing',plex_export_current_file:'Preparing intermediate MKV — '+job.name,plex_export_progress_percent:null,plex_export_processed_seconds:null,plex_export_retrying:false});
                   log('Plex export direct MP4 unsuccessful: '+job.name+' ('+initialReason+'); trying MKVToolNix intermediate');
                   await remuxMkvToolNix(staged,intermediate);
@@ -807,6 +860,7 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
                   acceptedWarnings=null;
                   log('Plex export MP4 via MKV validated: '+job.name);
                 } catch(e) {
+                  if (e.storageDeferred && !tsFallback) throw e;
                   conversionError=Object.assign(new Error('MP4 intermediate failed'),{exportReason:'Direct MP4: '+initialReason+'; MKV intermediate: '+safeFailure(e)});
                 }
               }
@@ -839,7 +893,18 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           await refreshLibrary();
           log('Plex export completed: ' + job.name + (acceptedWarnings ? ' (best effort; review playback: ' + acceptedWarnings + ')' : ''));
         } catch (e) {
-          if (!stopped) { state.plex_export_failed++; if (state.plex_export_retrying) log('Plex export timestamp retry unsuccessful: ' + job.name); failed(e, job.name,path.basename(job.folder)); }
+          if (!stopped && e.storageDeferred) {
+            state.plex_export_deferred++;
+            deferredKeys.add(path.basename(job.folder));
+            scanFailure = true;
+            state.plex_export_last_error = 'Low export storage; conversion deferred, original retained';
+            state.plex_export_last_error_file = job.name;
+            if (manualRequest || !previousDeferred.has(path.basename(job.folder))) log('Plex export deferred (insufficient free storage): ' + job.name);
+          } else if (!stopped) {
+            state.plex_export_failed++;
+            if (state.plex_export_retrying) log('Plex export timestamp retry unsuccessful: ' + job.name);
+            failed(e, job.name,path.basename(job.folder));
+          }
         } finally {
           await fs.unlink(temp).catch(() => {});
           if (staged !== temp) await fs.unlink(staged).catch(() => {});
@@ -848,10 +913,12 @@ export function createPlexExporter({ source, target, format = 'mkv', since = 0, 
           Object.assign(state, { plex_export_current_file: null, plex_export_stage:null, plex_export_progress_percent: null, plex_export_processed_seconds: null, plex_export_duration_seconds: null, plex_export_retrying: false });
         }
       }
-      state.plex_export_status = state.plex_export_failed ? 'error' : 'idle';
-      if (!state.plex_export_failed) Object.assign(state, { plex_export_last_error: null, plex_export_last_error_file: null });
+      // Keep the established error status for existing HA integrations; deferred
+      // jobs have their own count and do not generate false conversion failures.
+      state.plex_export_status = state.plex_export_failed || state.plex_export_deferred ? 'error' : 'idle';
+      if (!state.plex_export_failed && !state.plex_export_deferred) Object.assign(state, { plex_export_last_error: null, plex_export_last_error_file: null });
     } catch (error) { state.plex_export_status = 'error'; failed(error); }
-    finally { await refreshLibrary(); active = false; }
+    finally { state.plex_export_last_scan_finished = new Date().toISOString(); await refreshLibrary(); active = false; }
   }
   return { scan, refreshLibrary, manage, request: () => {
     if (stopped) return 'unavailable';

@@ -79,6 +79,6 @@ jobs:
           python3 scripts/upstream_release.py stage --tag "$UHF_TAG" --digest "$UHF_DIGEST"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add uhf_server/Dockerfile uhf_server/monitor.mjs uhf_server/config.yaml uhf_server/CHANGELOG.md
+          git add README.md uhf_server/Dockerfile uhf_server/monitor.mjs uhf_server/config.yaml uhf_server/CHANGELOG.md
           git commit -m "Update tested upstream UHF Server to $UHF_TAG"
           git push origin HEAD:refs/heads/main
